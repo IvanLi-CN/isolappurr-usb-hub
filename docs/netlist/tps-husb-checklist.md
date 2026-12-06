@@ -9,7 +9,8 @@ SHA-256 均为
 
 ## 可从网表确认
 
-- U10=HUSB311BLA 输入 sink TCPC；U11=FUSB302B 输出 source PHY。
+- U10=HUSB311BLA 输入 sink TCPC，在 `SDA2/SCL2`（I2C0），告警走 `INT2`；
+  U11=FUSB302B 输出 source PHY，在 `SDA/SCL`（I2C1），告警走 `INT`。
 - U20 LM74800-Q1 驱动 Q2/Q3 DC 双 NMOS；U25 LM74800-Q1 驱动
   Q10 USB 单 NMOS。U25 HGATE 未连接，Q10 正向体二极管不能硬关断。
 - U20 UVLO 分压 R20/R26=75 kΩ/22 kΩ，OV 分压 R27/R43=100 kΩ/4.3 kΩ；
@@ -20,6 +21,10 @@ SHA-256 均为
   4–5=`CE_TPS` 上拉，1–8 未使用。GPIO35 的 High=关闭 DC。
 - U15 是 5 位调试接口，含 BOOT0、CHIP_EN；TPS R28/R30 仍为
   200 kΩ/36 kΩ，本版没有修改它们。
+- U17 在 `SDA2/SCL2`（I2C0），`VBUS` 接 `VOUT_TPS`；U13 在 `SDA/SCL`（I2C1），
+  `VBUS` 接 `P1_VBUS`。
+
+U10 的地址、身份寄存器与器件能力边界见 [HUSB311 数据手册摘录](../datasheets/husb311-datasheet.md)。
 
 ## 尚不能由网表证明
 
@@ -27,4 +32,6 @@ SHA-256 均为
 - 6/5 V 冷启动、28 V 额定目标、30 V 极限、双输入切换及反向漏电
   在 PCB 和实物上的结果。
 - USB-PD 输入/输出协议、HUSB311BLA 固件驱动、合同失效与异常恢复。
+- 实物总线上 U10 的身份应答。
+- `PDIN` 实际输入电压/电流无法用板载测量点核对，输入功率精度与保护阈值需外部仪器验证。
 - 生产 BOM、贴装资料和与本版匹配的独立固件镜像。
