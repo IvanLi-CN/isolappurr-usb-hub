@@ -65,7 +65,7 @@
 
 ## Related ADRs
 
-None
+- [`../../adr/0004-input-tcpc-selection.md`](../../adr/0004-input-tcpc-selection.md)
 
 ## References
 

@@ -1,18 +1,29 @@
 # HUSB311 USB Type-C 端口控制器（TCPC）关键事实
 
 本文件只摘录 `tps-husb` 板 U10 所需的寄存器与电气事实，不替代厂商手册。
-来源为 Hynetek HUSB311 Rev. 2.6（2023-03），由本版网表中 U10 记录的
-LCSC 数据手册链接取得：<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>。
+来源为 Hynetek HUSB311 Rev. 2.10（2025-07）：
+<https://en.hynetek.com/uploadfiles/site/219/news/ca6ee2a7-7671-4194-9fd0-3f02fd4126ac.pdf>。
+本版网表中 U10 记录的数据手册链接指向同一手册的 Rev. 2.6 镜像
+（<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>），两版在本文件
+引用的寄存器与电气事实上一致，差异见“版本差异”。
 FUSB302B 地址对照取自 onsemi FUSB302B/D Rev. 5 Table 15。
+
+## 角色分工
+
+U10 是**纯 PHY**，不承载 PD 策略。手册原文：
+
+> It is a PD PHY level controller … It sends and receives messages constructed
+> in the TCPM and places them on the CC connections.
+
+因此 PD 版本、合同类型与电压档位由 TCPM（本版 U19 ESP32-S3）决定；芯片只做
+CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当作 PHY 的能力上限**。
 
 ## 器件身份与订购型号
 
 | 订购型号 | 封装 | 7 位 I²C 地址 |
 | --- | --- | --- |
 | `HUSB311BLA` | QFN-14L，2.5 × 2.5 mm，0.5 mm 间距 | **0x4E** |
-| `HUSB311_ELA` | QFN-14L | 0x3E |
 | `HUSB311_ACC` | WLCSP-9B | 0x4E |
-| `HUSB311_DCC` | WLCSP-9B | 0x3E |
 
 - 地址**不可由引脚配置**：两种封装都没有 ADDR 引脚，地址由订购型号固定。
 
@@ -71,14 +82,46 @@ FUSB302B 地址对照取自 onsemi FUSB302B/D Rev. 5 Table 15。
 - **无复位寄存器**。只有上电复位和两个 FIFO 指针复位命令；异常恢复只能
   依赖断电重新上电。
 - **无 RESET / EN / ADDR 引脚**，QFN-14L 第 8 脚仅为 NC。
-- 手册声称支持 PD 3.0、最高 100 W；`USBPD_REV = 0x20`。
-- **未提及 PD 3.1 / EPR / AVS**，也未提及 PPS。TCPC 是物理层，PPS 属于
-  TCPM 策略；不得把 PPS 能力写在本芯片名下。
+- 数据手册与选型表只标 PD 3.0、最高 100 W（`USBPD_REV = 0x20`，排除 Fast Role
+  Swap 与 Unchunked Message）；厂商应用文章标 PD 3.1 与 140 W，见下节。
+- 手册未提及 PD 3.1 / EPR / AVS / PPS。这些属于 TCPM 策略，不写在芯片名下。
+
+## 厂商文档中的 PD 3.1 / 140 W 表述
+
+数据手册与选型表只标 PD 3.0，但 Hynetek 官方站点的应用文章自 2021 年起明确
+标 **PD 3.1** 与 140 W：
+
+| 来源 | 日期 | 原文 |
+| --- | --- | --- |
+| <https://www.hynetek.com/2563.html> | 2021-11-19 | “HUSB311 … 符合最新的 USB Type-C 和 USB PD3.1 标准 … **支持 140W（28V/5A）供电和取电**” |
+| <https://www.hynetek.com/2589.html> | 2022-04-02 | “基于 HUSB311 的 **140W PD3.1 Sink（诱骗）开发板**”；参考设计档位含 `EPR28V`，支持 AVS `15V~28V` |
+| <https://www.hynetek.com/2596.html> | 2022-06-03 | “符合最新的 USB Type-C 和 PD3.1 标准，可以支持 PPS、EPR 等 PD3.1 命令，**支持 140W（28V/5A）供电和取电**” |
+| <https://en.hynetek.com/2621.html> | 2023-01-03 | “140W PD3.1 Sink based on HUSB311, which supports 5V, 9V, 12V, 15V, 20V and **EPR28V** … AVS 15V~28V” |
+| Hynetek 官方 CSDN 账号 `blog.csdn.net/Hynetek` | 2022-08-12 | 与上表第二行同文的逐字转载 |
+
+原页有 2022 年存档可证非事后改写：
+`web.archive.org/web/20221003013042/https://en.hynetek.com/2589.html`。
+
+**反向证据**（同一厂商的产品与手册层）：
+
+- 产品页与选型表标 **PD 3.0 / 最高 100 W**；选型表只把 **HUSB311C** 标为 PD 3.1。
+- `EVB_HUSB311_BLA` 用户手册（RD-2206, Rev 1.0）写 “allow up to **100W** of power delivery”。
+- 数据手册 Rev 2.6 / Rev 2.10 均标 PD 3.0、100 W，`USBPD_REV = 0x20`。
+- 选型表的评估板目录中没有 140 W PD3.1 Sink 评估板（只有 HUSB238 系的 sink EVB）。
+
+**厂商材料自相矛盾**：应用文章标 PD 3.1 / 140 W / 28 V，产品页、选型表、评估板
+手册与数据手册标 PD 3.0 / 100 W。本版设计采用应用文章的能力声明，28 V 与
+EPR 的实物结果须在 bring-up 中记录；选型与风险见
+[ADR 0004](../adr/0004-input-tcpc-selection.md)。
 
 ## 电气与引脚
 
 - `VBUS` 绝对最大 **30 V**（−0.3 V 至 30 V）；`CC1`/`CC2` 绝对最大 24 V；
   `VDD`/`VCONN`/`INT_N`/`SCL`/`SDA` 绝对最大 6 V。
+- 手册的 Recommended Operating Conditions（Table 3）**只有 VDD 与温度，没有
+   VBUS 行**。唯一的 VBUS 数字是 4 V / 3.8 V 比较器阈值与 `VBUS_M_RG`
+   4–22 V 测量范围（且无寄存器可读）。**功能工作范围未发布**；绝对最大 30 V
+   是压力额定，手册明写其不蕴含功能工作。
 - `VDD` 工作 3.0–5.5 V，UVLO 上升 2.7 V、下降 2.64 V。
 - QFN-14L 引脚：1/14 `CC2`，2 `VBUS`，3/4 `VDD`，5 `INT_N`（开漏低有效），
   6 `SCL`（50–1000 kHz），7 `SDA`，8 `NC`，9 `GND`，10/11 `CC1`，
@@ -94,6 +137,13 @@ FUSB302B 地址对照取自 onsemi FUSB302B/D Rev. 5 Table 15。
    寄存器；`VBUS_MEASURE_ALARM`（`0x25` b2）与 `VBUS_VOL_MONITOR`（`0x1C` b6）
    均标注 Not Supported。
 3. `ALERTL` b7 `ALARM_VBUS_VOLTAGE_H` 标注 Not Support。
+
+## 版本差异
+
+本版网表所引的 Rev. 2.6 与当前 Rev. 2.10 之间累计的修订：修改 `VCONN`
+Present 上限、补充 `VCONN` 过流阈值上下限、加入 TID 编号、更新顶标与卷带
+信息；Rev. 2.10 删除 `HUSB311_ELA` / `HUSB311_DCC` 两个订购型号。
+本文件引用的地址、身份寄存器、报文层字段与电气额定在两版一致。
 
 ## 引用
 
