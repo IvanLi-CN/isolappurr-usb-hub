@@ -15,7 +15,7 @@
 - `profile compatibility`: 二者的关系，取值 `match`、`mismatch`、`not_verified`。
 - `input sink TCPC`: 向上游取电的 Type-C 协议端点。
 - `output source PHY`: 向下游宣告供电能力的 Type-C 协议端点。
-- Interface: 设备 `info` 响应中的 `hardware.compiledProfile`、`hardware.compatibility`、`hardware.discovery` 与 `capabilities` 字段。
+- Interface: 设备 `info` 响应中的 `hardware.compiledProfile`、`hardware.compatibility`、`hardware.discovery` 与 `hardware.hardwareCapabilities` 字段。
 
 ## Requirements
 
@@ -53,7 +53,7 @@
 
 - `detected profile` MUST 只用于决定 `compiled profile` 能否行动，不得参与能力推导。
 - Inputs: 检出结论。
-- Outputs: 能力集合与检出结论无关。
+- Outputs: `hardware.hardwareCapabilities` 与检出结论无关。
 
 ### REQ-PROFILE-007
 
@@ -71,9 +71,9 @@
 
 ### VER-PROFILE-002
 
-- Method: 对探针实现做静态审查，并在实物总线上抓包。
+- Method: 对探针实现做静态审查，在实物总线上抓包，并检查 `info` 的 `hardware.discovery.evidence`。
 - covers: `REQ-PROFILE-002`
-- Pass condition: 探针只访问固定地址与只读寄存器，无地址扫描、无写入。
+- Pass condition: 探针只访问固定地址与只读寄存器，无地址扫描、无写入；`hardware.discovery.evidence` 为每一项证据记录其地址、结果与稳定性。
 
 ### VER-PROFILE-003
 
@@ -89,15 +89,15 @@
 
 ### VER-PROFILE-005
 
-- Method: 分别在匹配与不匹配的目标上执行一条改变硬件状态的命令。
+- Method: 分别在匹配、不匹配与 `not_verified` 的目标上执行一条改变硬件状态的命令，并在每个非匹配目标上执行一条只读身份或诊断命令。
 - covers: `REQ-PROFILE-005`
-- Pass condition: 匹配时命令生效；不匹配或未验证时被拒绝，且只读命令仍可用。
+- Pass condition: 匹配时命令生效；不匹配与未验证时改变状态的命令被拒绝并返回规范定义的错误码，只读命令仍可用。
 
 ### VER-PROFILE-006
 
-- Method: 比较不同 `compiled profile` 镜像在同一块板上的 `capabilities` 输出。
+- Method: 固定同一 `compiled profile` 镜像，分别在检出为 `match`、`mismatch` 与 `not_verified` 的板上读取 `hardware.hardwareCapabilities`；再换一个 `compiled profile` 镜像重测。
 - covers: `REQ-PROFILE-006`
-- Pass condition: 能力随镜像变化，不随检出结论变化。
+- Pass condition: 同一镜像在三种检出结论下的能力集合完全相同；换镜像后能力集合随镜像变化。
 
 ### VER-PROFILE-007
 

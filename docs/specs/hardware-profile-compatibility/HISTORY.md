@@ -5,8 +5,7 @@
 ## Lifecycle / Compatibility
 
 - 新建主题，承接此前无人拥有的合同：设备如何声明自己确实在为目标板运行。
-- 与 `docs/specs/m7q4v-tps-fusb-dual-pd-hardware/SPEC.md` 的「运行时 variant detection 不在范围内」不冲突：本主题的检出只回答安全校验问题，不回答能力归属问题。能力始终由 `compiled profile` 单独决定。
-- 与 `docs/mcu-resource-allocation-tps-fusb.md` 的「不得运行时猜测硬件 variant」一致：检出结论不得用于推断能力。
+- 与 `docs/specs/m7q4v-tps-fusb-dual-pd-hardware/SPEC.md` 的「运行时 variant detection 不在范围内」以及 `docs/mcu-resource-allocation-tps-fusb.md` 的「不得运行时猜测硬件 variant」不冲突：两处约束与检出边界的关系由 `./SPEC.md` 的 `REQ-PROFILE-006` 定义。
 
 ## Replacements / Background
 

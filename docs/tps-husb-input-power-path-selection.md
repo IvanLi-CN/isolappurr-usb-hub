@@ -12,7 +12,7 @@ PD 3.0 / 100 W，实物结果须在 bring-up 中验证。依据与风险见
 | DC | U20 + Q2/Q3，`DCIN -> DCVS -> VSYS` | 双 NMOS 理想二极管及高侧关断；Q5 可将 U20 `EN/UVLO` 拉低 |
 | USB | U25 + Q10，`PDIN -> VSYS` | 单 NMOS 理想二极管；反向阻断，正向体二极管仍导通 |
 
-USB 路的上游协商由 U10 `HUSB311BLA` 输入 sink TCPC 承担。它只协商合同，不参与 `PDIN -> VSYS` 的通断。
+USB 路的上游 PD 协商由 MCU（TCPM）负责；U10 `HUSB311BLA` 输入 sink TCPC 只承载 CC 逻辑与 PD 报文，不参与 `PDIN -> VSYS` 的通断。
 
 U20 pin 2/3=`DCIN`、pin 4=`DC_SW`、pin 5=`DC_OV`、pin 6=`DC_UVLO`、
 pin 9=`VSYS`、pin 10/12=`DCVS`。R20=75 kΩ/R26=22 kΩ 是 UVLO

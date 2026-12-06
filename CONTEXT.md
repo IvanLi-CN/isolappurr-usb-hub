@@ -153,11 +153,14 @@
   _Avoid_: unknown error, unsupported board
 
 - `input sink TCPC`
-  The Type-C controller that negotiates the power the hub draws from an
-  upstream source.
+  The Type-C port controller on the upstream input. It terminates CC and PD
+  signaling and carries the messages the hub's PD policy engine sends. Whether
+  that policy engine is the MCU or the controller itself depends on the
+  hardware variant.
   _Avoid_: input PHY, upstream PD controller
 
 - `output source PHY`
-  The Type-C controller that advertises and supervises the power the hub offers
-  on its downstream USB-C port.
+  The Type-C port controller on the downstream USB-C port. It transmits the
+  source capabilities the hub's PD policy engine constructs, and does not own
+  source policy.
   _Avoid_: output TCPC, downstream PD controller

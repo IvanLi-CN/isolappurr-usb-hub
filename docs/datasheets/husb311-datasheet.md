@@ -4,8 +4,9 @@
 来源为 Hynetek HUSB311 Rev. 2.10（2025-07）：
 <https://en.hynetek.com/uploadfiles/site/219/news/ca6ee2a7-7671-4194-9fd0-3f02fd4126ac.pdf>。
 本版网表中 U10 记录的数据手册链接指向同一手册的 Rev. 2.6 镜像
-（<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>），两版在本文件
-引用的寄存器与电气事实上一致，差异见“版本差异”。
+（<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>）。两版在本文件
+引用的地址、身份寄存器、报文层字段与 `VBUS` 绝对最大上一致；`VCONN` 相关条目
+不一致，逐项标注见下文与“版本差异”。
 FUSB302B 地址对照取自 onsemi FUSB302B/D Rev. 5 Table 15。
 
 ## 角色分工
@@ -70,15 +71,15 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 | VBUS 存在 | `0x1E POWER_STATUS`（b3 VBUS_PRESENT_DETC，b2 边沿版，阈值 4 V 置位 / 3.8 V 释放；b6 TCPC_INITIAL） |
 | RX 缓冲 | `0x30 RX_BYTE_COUNT`、`0x31 RX_BUF_FRAME_TYPE`、`0x32`/`0x33` 报文头、`0x34`–`0x4F` 七个 32 位数据对象 |
 | TX 缓冲 | `0x50 TX_BUF_FRAME_TYPE`（b5:4 重试次数，b2:0 帧类型）、`0x51 TX_BYTE_COUNT`、`0x52`/`0x53` 报文头、`0x54`–`0x6F` |
-| VCONN | `0x1C POWER_CONTROL`（b1 VCONN_POWER_SPT，b0 EN_VCONN；sink 保持 0） |
-| 故障 | `0x1F FAULT_STATUS`（b7 VCON_OV、b1 VCON_OC、b0 I2C_ERROR） |
-| 接收使能 | `0x2F RECEIVE_DETECT`（b6..b0 分别使能 Cable Reset / Hard Reset / SOP''/SOP'/SOP''_DB/SOP'_DB/SOP） |
+| VCONN | `0x1C POWER_CONTROL`：Rev 2.10 的 b1/b0 标为保留；Rev 2.6 为 `VCONN_POWER_SPT`/`EN_VCONN`。sink 不需要 VCONN 供电 |
+| 故障 | `0x1F FAULT_STATUS`：b0 `I2C_ERROR` 有效；b7/b1 在 Rev 2.10 标为保留，Rev 2.6 为 `VCON_OV`/`VCON_OC` |
+| 接收使能 | `0x2F RECEIVE_DETECT`（b6..b0 分别使能 Cable Reset / Hard Reset / `SOP_DBG''` / `SOP_DBG'` / `SOP''` / `SOP'` / `SOP`） |
 | 命令 | `0x23 COMMAND`：仅接受 0x99 Look4Connection、0xAA RxOneMore、0xDD ResetTransmitBuffer、0xEE ResetReceiverBuffer |
 
 ## 能力边界（决定哪些固件假设不成立）
 
 - **无 VBUS ADC、无电流测量寄存器**。只有 4 V / 3.8 V 的 VBUS 存在比较器。
-  输入侧电压与电流必须由外部器件测量；本版没有为 `PDIN` 布置 INA226。
+  输入侧电压与电流必须由外部器件测量。
 - **无复位寄存器**。只有上电复位和两个 FIFO 指针复位命令；异常恢复只能
   依赖断电重新上电。
 - **无 RESET / EN / ADDR 引脚**，QFN-14L 第 8 脚仅为 NC。
@@ -125,8 +126,10 @@ EPR 的实物结果须在 bring-up 中记录；选型与风险见
 - `VDD` 工作 3.0–5.5 V，UVLO 上升 2.7 V、下降 2.64 V。
 - QFN-14L 引脚：1/14 `CC2`，2 `VBUS`，3/4 `VDD`，5 `INT_N`（开漏低有效），
   6 `SCL`（50–1000 kHz），7 `SDA`，8 `NC`，9 `GND`，10/11 `CC1`，
-  12/13 `VCONN`（3.3–5.5 V，0–600 mA）。
-- VCONN 过流阈值 650 mA；BMC 270–330 kbps；Rd 为 4.6/5.1/5.6 kΩ。
+  12/13 `VCONN`（Rev 2.6 的推荐工作条件为 3.3–5.5 V、0–600 mA；Rev 2.10 删除
+  了这两行）。
+- BMC 270–330 kbps；Rd 为 4.6/5.1/5.6 kΩ。VCONN 过流阈值 650 mA 只在 Rev 2.6
+  出现，Rev 2.10 已无此条目。
 - 死电池模式下两个 CC 都呈现 Rd，且 `VDD` 有效前寄存器不可访问。
 
 ## 手册自身的不一致（实现时不得据此推断）
@@ -143,7 +146,11 @@ EPR 的实物结果须在 bring-up 中记录；选型与风险见
 本版网表所引的 Rev. 2.6 与当前 Rev. 2.10 之间累计的修订：修改 `VCONN`
 Present 上限、补充 `VCONN` 过流阈值上下限、加入 TID 编号、更新顶标与卷带
 信息；Rev. 2.10 删除 `HUSB311_ELA` / `HUSB311_DCC` 两个订购型号。
-本文件引用的地址、身份寄存器、报文层字段与电气额定在两版一致。
+
+地址、身份寄存器、`0x2E`/`0x2F` 报文层字段与 `VBUS` 绝对最大在两版一致。
+`VCONN` 相关条目不一致：Rev 2.10 把 `0x1C` 的 `EN_VCONN`/`VCONN_POWER_SPT`
+与 `0x1F` 的 `VCON_OV`/`VCON_OC` 标为保留，并从推荐工作条件中删除 VCONN
+供电行；而 Rev 2.7 / 2.8 的修订记录是在补充 VCONN 阈值。
 
 ## 引用
 
