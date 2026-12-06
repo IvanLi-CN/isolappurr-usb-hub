@@ -14,7 +14,10 @@
 - `detected profile`: 固件在固定元件位置上通过只读探针得出的硬件版本结论。
 - `profile compatibility`: 二者的关系，取值 `match`、`mismatch`、`not_verified`。
 - `input sink TCPC`: 向上游取电的 Type-C 协议端点。
-- `output source PHY`: 向下游宣告供电能力的 Type-C 协议端点。
+- `output source PHY`: 向下游宣告供电能力的协议端点。
+- `U10`: `tps-husb` 的 `input sink TCPC`，型号 `HUSB311BLA`；地址与身份寄存器期望值见 [HUSB311 数据手册摘录](../../datasheets/husb311-datasheet.md)。
+- `discovery evidence item`: 单个被探测位置的检出结果，含 `location`（固定位置标识）、`address`（7 位 I²C 地址）、`result`（该位置的身份判定，取值如 `husb311`、`fusb302b`、`ina226`、`absent`）、`stable_reads`（连续一致读次数）。
+- `refusal code`: 非 `match` 状态下拒绝改变硬件状态的命令时返回的错误码，恒为 `safe_mismatch`，且 `retryable` 为 false。
 - Interface: 设备 `info` 响应中的 `hardware.compiledProfile`、`hardware.compatibility`、`hardware.discovery` 与 `hardware.hardwareCapabilities` 字段。
 
 ## Requirements
@@ -29,13 +32,13 @@
 
 - 固件 MUST 以只读探针在固定元件位置收集检出证据，且 MUST NOT 扫描 I²C 地址空间、MUST NOT 写入被测器件。
 - Inputs: 已装配元件位置、各自固定地址与身份寄存器。
-- Outputs: `hardware.discovery.evidence` 记录每一项证据及其结果。
+- Outputs: `hardware.discovery.evidence` 为每个被探测位置记录一项 `discovery evidence item`。
 
 ### REQ-PROFILE-003
 
-- 判别 `input sink TCPC` 身份 MUST 使用该芯片的完整身份寄存器对，MUST NOT 依据单个寄存器的高半字节。
-- Inputs: `tps-husb` 的 U10 = `HUSB311BLA`。
-- Outputs: 正向判据为成对比较 `VENDOR_ID`/`PRODUCT_ID`，期望值见 [HUSB311 数据手册摘录](../../datasheets/husb311-datasheet.md)。
+- `tps-husb` 的 `input sink TCPC`（U10）身份判别 MUST 使用完整身份寄存器对，MUST NOT 依据该芯片单个寄存器的高半字节。
+- Inputs: U10 的地址与身份寄存器期望值（见数据手册摘录）。
+- Outputs: 正向判据为 `VENDOR_ID`/`PRODUCT_ID` 成对比较。
 
 ### REQ-PROFILE-004
 
@@ -47,7 +50,7 @@
 
 - `profile compatibility` MUST 只有 `match` 允许执行改变硬件状态的命令；`mismatch` 与 `not_verified` MUST 只放行只读身份与诊断。
 - Inputs: 检出状态与 `compiled profile`。
-- Outputs: 降级时返回明确错误码。
+- Outputs: 降级时返回 `refusal code`。
 
 ### REQ-PROFILE-006
 
@@ -57,9 +60,9 @@
 
 ### REQ-PROFILE-007
 
-- 三值兼容状态 MUST 与既有能力三值语义保持一致：`not_verified` 不得表述为 `unsupported`。
+- `not_verified` MUST NOT 被呈现为能力 `unsupported`，其文案 MUST 与 `unsupported` 可区分。
 - Inputs: `profile compatibility` 取值。
-- Outputs: 面向用户的文案与 CLI 行为区分「证据不足」与「明确不支持」。
+- Outputs: CLI 与 Web 上的呈现文案。
 
 ## Verification
 
@@ -67,19 +70,19 @@
 
 - Method: 审查构建设置与 `info` 输出，确认 `compiled profile` 不受运行时探测影响。
 - covers: `REQ-PROFILE-001`
-- Pass condition: 更换板上器件后，`compiled profile` 不变；探测结论只影响 `compatibility`。
+- Pass condition: 更换板上器件后，`hardware.compiledProfile` 与 `hardware.hardwareCapabilities` 不变；探测结论只改变 `compatibility` 与 `discovery` 报告。
 
 ### VER-PROFILE-002
 
 - Method: 对探针实现做静态审查，在实物总线上抓包，并检查 `info` 的 `hardware.discovery.evidence`。
 - covers: `REQ-PROFILE-002`
-- Pass condition: 探针只访问固定地址与只读寄存器，无地址扫描、无写入；`hardware.discovery.evidence` 为每一项证据记录其地址、结果与稳定性。
+- Pass condition: 探针只访问固定地址与只读寄存器，无地址扫描、无写入；`hardware.discovery.evidence` 的每一项都是完整的 `discovery evidence item`。
 
 ### VER-PROFILE-003
 
 - Method: 对照 `tps-husb` 网表与 `docs/datasheets/husb311-datasheet.md` 检查地址与身份寄存器。
 - covers: `REQ-PROFILE-003`
-- Pass condition: 判据为成对比较，代码中不存在高半字节判别，且使用的地址与期望值同数据手册摘录一致。
+- Pass condition: U10 判据为成对比较，代码中不存在针对 U10 的高半字节判别，且使用的地址与期望值同数据手册摘录一致。
 
 ### VER-PROFILE-004
 
@@ -91,7 +94,7 @@
 
 - Method: 分别在匹配、不匹配与 `not_verified` 的目标上执行一条改变硬件状态的命令，并在每个非匹配目标上执行一条只读身份或诊断命令。
 - covers: `REQ-PROFILE-005`
-- Pass condition: 匹配时命令生效；不匹配与未验证时改变状态的命令被拒绝并返回规范定义的错误码，只读命令仍可用。
+- Pass condition: 匹配时命令生效；不匹配与未验证时改变状态的命令被拒绝并返回 `safe_mismatch`（`retryable` 为 false），只读命令仍可用。
 
 ### VER-PROFILE-006
 

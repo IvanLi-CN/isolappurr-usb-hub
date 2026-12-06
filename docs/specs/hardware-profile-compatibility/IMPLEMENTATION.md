@@ -10,7 +10,7 @@
 
 ## Implementation Coverage
 
-- `REQ-PROFILE-001` / `REQ-PROFILE-002` / `REQ-PROFILE-005` / `REQ-PROFILE-007`: 现状参考实现位于分支 `th/tps-fusb-firmware-discovery` 的 `crates/isolapurr-firmware-core/src/hardware_discovery.rs` 与 `src/bin/firmware_main/safe_mismatch_console.inc`，未合入 `main`，不构成已实现证据。
+- `REQ-PROFILE-001` / `REQ-PROFILE-005` / `REQ-PROFILE-007`: 现状参考实现位于分支 `th/tps-fusb-firmware-discovery` 的 `crates/isolapurr-firmware-core/src/hardware_discovery.rs` 与 `src/bin/firmware_main/safe_mismatch_console.inc`，未合入 `main`，不构成已实现证据。
 
 ## Reference Inputs
 
@@ -28,6 +28,7 @@
 - 固件未实现 `tps-husb` profile，也未实现 `HUSB311BLA` 驱动；现存实现只识别 `tps-sw` 与 `tps-fusb`。
 - 现存判据在 `U10` 上要求 FUSB302B 家族 ID，因此 `HUSB311BLA` 板永远无法取得 `match`。
 - 未见对 `not_verified` 与 `unsupported` 在 CLI/Web 呈现上的一致性验证。
+- `REQ-PROFILE-002`: 参考实现的 `hardware.discovery.evidence` 只输出固定位置字符串，未记录每项的地址、结果与稳定性，不满足本规范。
 - `REQ-PROFILE-006`: 分支 `th/tps-fusb-firmware-discovery` 的 `write_hardware_descriptor_json_with_runtime` 从 `detected profile` 推导 `hardwareCapabilities`（检出失败时取 `unknown()`），与本规范冲突；实现时必须只从 `compiled profile` 推导。
 
 ## Related Changes

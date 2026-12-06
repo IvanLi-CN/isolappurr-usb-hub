@@ -1,12 +1,13 @@
 # HUSB311 USB Type-C 端口控制器（TCPC）关键事实
 
-本文件只摘录 `tps-husb` 板 U10 所需的寄存器与电气事实，不替代厂商手册。
+本文件汇总 U10 的寄存器、电气事实、厂商 PD 版本声明与版本差异；不替代厂商手册。
 来源为 Hynetek HUSB311 Rev. 2.10（2025-07）：
 <https://en.hynetek.com/uploadfiles/site/219/news/ca6ee2a7-7671-4194-9fd0-3f02fd4126ac.pdf>。
 本版网表中 U10 记录的数据手册链接指向同一手册的 Rev. 2.6 镜像
-（<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>）。两版在本文件
-引用的地址、身份寄存器、报文层字段与 `VBUS` 绝对最大上一致；`VCONN` 相关条目
-不一致，逐项标注见下文与“版本差异”。
+（<https://item.szlcsc.com/datasheet/HUSB311BLA/8528255.html>）。两版共有的型号
+`HUSB311BLA` / `HUSB311_ACC` 地址同为 0x4E，身份寄存器、报文层字段与 `VBUS`
+绝对最大也一致；Rev 2.10 删除了 0x3E 的订购型号并改动多处 `VCONN` 相关条目，
+逐项标注见下文与“版本差异”。
 FUSB302B 地址对照取自 onsemi FUSB302B/D Rev. 5 Table 15。
 
 ## 角色分工
@@ -21,10 +22,12 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 
 ## 器件身份与订购型号
 
-| 订购型号 | 封装 | 7 位 I²C 地址 |
-| --- | --- | --- |
-| `HUSB311BLA` | QFN-14L，2.5 × 2.5 mm，0.5 mm 间距 | **0x4E** |
-| `HUSB311_ACC` | WLCSP-9B | 0x4E |
+| 订购型号 | 封装 | 7 位 I²C 地址 | 版本 |
+| --- | --- | --- | --- |
+| `HUSB311BLA` | QFN-14L，2.5 × 2.5 mm，0.5 mm 间距 | **0x4E** | Rev 2.6 与 Rev 2.10 |
+| `HUSB311_ACC` | WLCSP-9B | 0x4E | Rev 2.6 与 Rev 2.10 |
+| `HUSB311_ELA` | QFN-14L | 0x3E | 仅 Rev 2.6 |
+| `HUSB311_DCC` | WLCSP-9B | 0x3E | 仅 Rev 2.6 |
 
 - 地址**不可由引脚配置**：两种封装都没有 ADDR 引脚，地址由订购型号固定。
 
@@ -38,8 +41,9 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 | `FUSB302B11MPX` | 0x25 |
 | `HUSB311BLA` | 0x4E |
 
-两组地址无交集。因此 `tps-husb` 的 U10（0x4E）与 U11（0x22）**可以**共存于
-同一物理总线；这与 `tps-fusb` 必须把两颗 FUSB302B 分到不同总线的约束不同。
+两组地址无交集，理论上可共用一条总线；本板没有这样做：U10 在 `SDA2/SCL2`
+（I2C0），U11 在 `SDA/SCL`（I2C1）。`tps-fusb` 则是因为两颗 FUSB302B 地址相同
+而**必须**分总线。
 
 ## 身份寄存器
 
@@ -51,24 +55,26 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 | `0x02`/`0x03` | `PRODUCT_ID` | **0x0311** | 0x11 在 0x02，0x03 在 0x03 |
 | `0x04`/`0x05` | `DEVICE_ID` | 0x0000 | 全零 |
 | `0x06` | `USBTYPEC_REV` | 0x11 | Type-C 1.1 |
-| `0x08` | `USBPD_REV_VER` | 0x11 | PD 1.1（接口） |
+| `0x08` | `USBPD_REV_VER` | 0x11 | PD 版本 1.1 |
+| `0x0A`/`0x0B` | `PD_INTERFACE_REV` / `PDIF_REV` | 0x10 | 接口版本 1.0 |
 | `0x09` | `USBPD_REV` | 0x20 | PD Revision 2.0 |
 
 **正向识别判据**：`VENDOR_ID == 0x2E99 && PRODUCT_ID == 0x0311`。
 
-必须使用 16 位成对比较。只用高半字节判断是危险的：HUSB311 的
-`0x00 == 0x99`，`0x99 & 0xF0 == 0x90`，恰好落在 FUSB302B 家族 ID 的
-`0x9x` 判定区间内。凡是在偏移 `0x00` 上套用「高半字节等于 0x9」的探测器，
-都会把 HUSB311 误判为 FUSB302B。
+必须使用 16 位成对比较。任何「读首个字节再取高半字节」的单字节启发式都会
+误判：HUSB311 的首字节 `0x00`（`VENDOR_ID` 低字节）为 `0x99`，而
+`0x99 & 0xF0 == 0x90`，正落在 FUSB302B 家族 ID 的 `0x9x` 区间。按各自手册的
+寄存器定义读取时二者不会冲突。
 
 ## Sink 驱动所需的寄存器块
 
 | 功能 | 寄存器 |
 | --- | --- |
 | 告警 | `0x10 ALERTL`、`0x11 ALERTH`，写 1 清零；`0x12`/`0x13` 为掩码 |
-| 角色与 CC | `0x1A ROLE_CONTROL`（b1:0 = 01 Rp / **10 Rd** 作 sink）、`0x19 TCPC_CONTROL`（b0 PLUG_ORIENT，b1 BIST） |
+| 角色与 CC | `0x1A ROLE_CONTROL`（b1:0 CC1、b3:2 CC2，取值 01 Rp / **10 Rd** 作 sink；b6 DRP）、`0x19 TCPC_CONTROL`（b0 PLUG_ORIENT，b1 BIST） |
 | CC 状态 | `0x1D CC_STATUS`（b4 Connect_RESULT：0 = Rp/源，1 = Rd/宿；b3:2 CC2、b1:0 CC1 档位） |
-| VBUS 存在 | `0x1E POWER_STATUS`（b3 VBUS_PRESENT_DETC，b2 边沿版，阈值 4 V 置位 / 3.8 V 释放；b6 TCPC_INITIAL） |
+| VBUS 存在 | `0x1E POWER_STATUS`：b3 = 存在检测使能（复位值 1，**不是**存在状态）；b2 = 存在状态（边沿触发比较器，4 V 置位 / 3.8 V 释放）；b6 = `TCPC_INITIAL`（0 = 初始化完成，1 = 仍在初始化） |
+| 报文层 | `0x2E MESSAGE_HEADER_INFO`：b2:1 `USBPD_SPECREV`（复位 `01b` = Revision 2.0，`10b` = **Revision 3.0**）；b4 CABLE_PLUG、b3 DATA_ROLE、b0 POWER_ROLE |
 | RX 缓冲 | `0x30 RX_BYTE_COUNT`、`0x31 RX_BUF_FRAME_TYPE`、`0x32`/`0x33` 报文头、`0x34`–`0x4F` 七个 32 位数据对象 |
 | TX 缓冲 | `0x50 TX_BUF_FRAME_TYPE`（b5:4 重试次数，b2:0 帧类型）、`0x51 TX_BYTE_COUNT`、`0x52`/`0x53` 报文头、`0x54`–`0x6F` |
 | VCONN | `0x1C POWER_CONTROL`：Rev 2.10 的 b1/b0 标为保留；Rev 2.6 为 `VCONN_POWER_SPT`/`EN_VCONN`。sink 不需要 VCONN 供电 |
@@ -78,7 +84,8 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 
 ## 能力边界（决定哪些固件假设不成立）
 
-- **无 VBUS ADC、无电流测量寄存器**。只有 4 V / 3.8 V 的 VBUS 存在比较器。
+- **无可见的 VBUS 测量寄存器**：手册列有 4–22 V 测量范围，但结果没有寄存器
+  可读；电流无测量寄存器。板上只有 4 V / 3.8 V 的 VBUS 存在比较器可用，
   输入侧电压与电流必须由外部器件测量。
 - **无复位寄存器**。只有上电复位和两个 FIFO 指针复位命令；异常恢复只能
   依赖断电重新上电。
@@ -120,16 +127,16 @@ EPR 的实物结果须在 bring-up 中记录；选型与风险见
 - `VBUS` 绝对最大 **30 V**（−0.3 V 至 30 V）；`CC1`/`CC2` 绝对最大 24 V；
   `VDD`/`VCONN`/`INT_N`/`SCL`/`SDA` 绝对最大 6 V。
 - 手册的 Recommended Operating Conditions（Table 3）**只有 VDD 与温度，没有
-   VBUS 行**。唯一的 VBUS 数字是 4 V / 3.8 V 比较器阈值与 `VBUS_M_RG`
-   4–22 V 测量范围（且无寄存器可读）。**功能工作范围未发布**；绝对最大 30 V
-   是压力额定，手册明写其不蕴含功能工作。
+   VBUS 行**。可用的 VBUS 数字只有 4 V / 3.8 V 比较器阈值、`VBUS_M_RG`
+   4–22 V（无寄存器可读）、`vSafe0V` 0.8 V 与 0.5 V / 1 V 测量步进。**功能工作
+   范围未发布**；绝对最大 30 V 是压力额定，手册明写其不蕴含功能工作。
 - `VDD` 工作 3.0–5.5 V，UVLO 上升 2.7 V、下降 2.64 V。
 - QFN-14L 引脚：1/14 `CC2`，2 `VBUS`，3/4 `VDD`，5 `INT_N`（开漏低有效），
   6 `SCL`（50–1000 kHz），7 `SDA`，8 `NC`，9 `GND`，10/11 `CC1`，
   12/13 `VCONN`（Rev 2.6 的推荐工作条件为 3.3–5.5 V、0–600 mA；Rev 2.10 删除
   了这两行）。
-- BMC 270–330 kbps；Rd 为 4.6/5.1/5.6 kΩ。VCONN 过流阈值 650 mA 只在 Rev 2.6
-  出现，Rev 2.10 已无此条目。
+- BMC 270–330 kbps；Rd 为 4.6/5.1/5.6 kΩ。VCONN 过流阈值 650 mA 见于 Rev 2.6，
+  Rev 2.10 已无此条目。
 - 死电池模式下两个 CC 都呈现 Rd，且 `VDD` 有效前寄存器不可访问。
 
 ## 手册自身的不一致（实现时不得据此推断）
@@ -147,10 +154,15 @@ EPR 的实物结果须在 bring-up 中记录；选型与风险见
 Present 上限、补充 `VCONN` 过流阈值上下限、加入 TID 编号、更新顶标与卷带
 信息；Rev. 2.10 删除 `HUSB311_ELA` / `HUSB311_DCC` 两个订购型号。
 
-地址、身份寄存器、`0x2E`/`0x2F` 报文层字段与 `VBUS` 绝对最大在两版一致。
-`VCONN` 相关条目不一致：Rev 2.10 把 `0x1C` 的 `EN_VCONN`/`VCONN_POWER_SPT`
-与 `0x1F` 的 `VCON_OV`/`VCON_OC` 标为保留，并从推荐工作条件中删除 VCONN
-供电行；而 Rev 2.7 / 2.8 的修订记录是在补充 VCONN 阈值。
+地址（`HUSB311BLA`/`HUSB311_ACC` = 0x4E）、身份寄存器、`0x2E`/`0x2F` 报文层
+字段与 `VBUS` 绝对最大在两版一致。Rev 2.6 另有两个 0x3E 型号（`ELA`/`DCC`），
+Rev 2.10 删除。
+
+`VCONN` 相关条目不一致，Rev 2.10 标为保留的有：`0x1C` 的
+`EN_VCONN`/`VCONN_POWER_SPT`、`0x1F` 的 `VCON_OV`/`VCON_OC`、`0x1B` 的
+`DIS_VCON_OV`、`0x26` 的 `VCONN_POWER`/`VCONN_OCF`；推荐工作条件中的 VCONN
+供电行也被删除。修订历史只记“修改 VCONN Present 上限”与“补充 VCONN 过流阈值
+上下限”，并未记录这些位被移除。
 
 ## 引用
 

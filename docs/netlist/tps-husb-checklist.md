@@ -22,7 +22,7 @@ SHA-256 均为
 - U15 是 5 位调试接口，含 BOOT0、CHIP_EN；TPS R28/R30 仍为
   200 kΩ/36 kΩ，本版没有修改它们。
 - U17 在 `SDA2/SCL2`（I2C0），`VBUS` 接 `VOUT_TPS`；U13 在 `SDA/SCL`（I2C1），
-  `VBUS` 接 `P1_VBUS`。
+  `VBUS` 接 USB-A 输出的 `P1_VBUS`。
 
 U10 的地址、身份寄存器与器件能力边界见 [HUSB311 数据手册摘录](../datasheets/husb311-datasheet.md)。
 

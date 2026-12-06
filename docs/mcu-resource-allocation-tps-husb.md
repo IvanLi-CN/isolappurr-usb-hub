@@ -30,8 +30,8 @@ U10 HUSB311BLA 与 U11 FUSB302B 的寄存器和驱动合同不同，不得沿用
 允许将 `DC_CE` 置 High；DC-only、复位和 USB 掉电时保持 Low。
 
 U10 无 VBUS ADC、无电流测量、无复位寄存器，也无 RESET/EN/ADDR 引脚；
-异常恢复只能靠断电重新上电。两颗 INA226 分别测 `VOUT_TPS`（U17）与
-`P1_VBUS`（U13）。
+异常恢复只能靠断电重新上电。两颗 INA226 分别测 `VOUT_TPS`（U17）与 USB-A
+输出的 `P1_VBUS`（U13）。
 
 profile 检出 U10 时必须比较完整身份寄存器对，不得套用 FUSB302B 的高半字节
 判据；HUSB311BLA 的 `VENDOR_ID` 低字节会命中该判据，原因与期望值见
