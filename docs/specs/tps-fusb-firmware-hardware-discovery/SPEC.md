@@ -36,9 +36,11 @@ not usable.
   signatures, malformed data, and bus-recovery failures are `unknown`.
 - Do not access SW2303 during discovery. It is powered from `VOUT_TPS`, which
   must remain disabled until the matching `tps-sw` profile is admitted.
-- Product firmware must not write FUSB302B registers outside `fusb302` public
-  APIs. Any missing typed FUSB API is added upstream and released before this
-  repository uses it.
+- Product firmware must not write device registers outside the typed driver
+  crates: `fusb302` for the FUSB302B, `husb311` for the HUSB311 input TCPC,
+  and `ina226` for the INA226. A driver this repository needs is developed
+  upstream first; while its release is pending, the dependency is pinned by
+  exact revision, as `tps55288-rs` already is.
 - Initial Source delivery must not claim PD 3.0 or PPS support. The FUSB302B
   documented PD revision boundary and Source HIL results govern later enablement.
 

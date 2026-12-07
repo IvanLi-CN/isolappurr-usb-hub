@@ -104,7 +104,7 @@
     );
     if !matches!(
         profile_compatibility,
-        isolapurr_firmware_core::hardware_discovery::ProfileCompatibility::Match
+        ProfileCompatibility::Match
     ) {
         #[cfg(feature = "net_http")]
         {

@@ -11,11 +11,11 @@ use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::time::{Duration, Rate};
 use esp_hal::usb_serial_jtag::UsbSerialJtag;
 use fusb302::Fusb302;
+use husb311::Husb311;
 use ina226::INA226;
 
 use isolapurr_firmware_core::hardware_discovery::{
-    Fusb302Evidence, HUSB311_ADDRESS_7BIT, HUSB311_PRODUCT_ID_REGISTER, HUSB311_VENDOR_ID_REGISTER,
-    HardwareDiscoveryV1, Husb311Evidence, INA226_U17_ADDRESS_7BIT, Ina226Evidence,
+    Fusb302Evidence, HardwareDiscoveryV1, Husb311Evidence, INA226_U17_ADDRESS_7BIT, Ina226Evidence,
 };
 
 use {esp_backtrace as _, esp_println as _};
@@ -23,7 +23,7 @@ use {esp_backtrace as _, esp_println as _};
 esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Adapt the blocking I2C peripheral to the async driver traits used by the
-/// typed FUSB302 and INA226 crates. Each operation completes synchronously;
+/// typed FUSB302, HUSB311, and INA226 crates. Each operation completes synchronously;
 /// this avoids requiring an RTOS scheduler in the RAM-only probe image.
 struct BlockingAsyncI2c<I2C>(I2C);
 
@@ -193,29 +193,17 @@ async fn ina_id<I2C: AsyncI2c>(i2c: &mut I2C) -> Ina226Evidence {
     }
 }
 
-/// Read one 16-bit HUSB311 register pair, low byte first.
-async fn husb_u16<I2C: AsyncI2c>(i2c: &mut I2C, register: u8) -> Result<u16, I2C::Error> {
-    let mut bytes = [0u8; 2];
-    i2c.write_read(HUSB311_ADDRESS_7BIT, &[register], &mut bytes)
-        .await?;
-    Ok(u16::from_le_bytes(bytes))
-}
-
-async fn husb_identity<I2C: AsyncI2c>(i2c: &mut I2C) -> Result<(u16, u16), I2C::Error> {
-    let vendor = husb_u16(i2c, HUSB311_VENDOR_ID_REGISTER).await?;
-    let product = husb_u16(i2c, HUSB311_PRODUCT_ID_REGISTER).await?;
-    Ok((vendor, product))
-}
-
+/// Probe the fixed HUSB311 input TCPC location with the typed driver.
 async fn husb_id<I2C: AsyncI2c>(i2c: &mut I2C) -> Husb311Evidence {
-    let first = husb_identity(i2c).await.ok();
-    let second = husb_identity(i2c).await.ok();
+    let mut controller = Husb311::new(&mut *i2c);
+    let first = controller.identity().await.ok();
+    let second = controller.identity().await.ok();
     let acknowledged = first.is_some() && second.is_some();
     let identity = second.or(first);
     Husb311Evidence {
         acknowledged,
-        vendor_id: identity.map(|pair| pair.0),
-        product_id: identity.map(|pair| pair.1),
+        vendor_id: identity.map(|ids| ids.vendor_id),
+        product_id: identity.map(|ids| ids.product_id),
         stable_reads: if acknowledged && first == second {
             2
         } else {

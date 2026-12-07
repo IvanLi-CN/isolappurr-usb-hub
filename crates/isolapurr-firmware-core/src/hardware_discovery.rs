@@ -8,14 +8,10 @@ pub const EVIDENCE_ITEM_COUNT: usize = 4;
 
 /// 7-bit `I2C` address of the FUSB302B family.
 pub const FUSB302_ADDRESS_7BIT: u8 = 0x22;
-/// 7-bit `I2C` address of the HUSB311.
+/// 7-bit `I2C` address of the HUSB311 input TCPC. Reported as evidence.
 pub const HUSB311_ADDRESS_7BIT: u8 = 0x4e;
 /// 7-bit `I2C` address of the INA226 at U17.
 pub const INA226_U17_ADDRESS_7BIT: u8 = 0x41;
-/// `VENDOR_ID` register, read as a low-byte-first 16-bit pair.
-pub const HUSB311_VENDOR_ID_REGISTER: u8 = 0x00;
-/// `PRODUCT_ID` register, read as a low-byte-first 16-bit pair.
-pub const HUSB311_PRODUCT_ID_REGISTER: u8 = 0x02;
 
 /// Identity the detector concluded at one fixed component location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

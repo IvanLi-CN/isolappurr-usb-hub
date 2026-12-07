@@ -1115,6 +1115,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "husb311"
+version = "0.1.0"
+source = "git+https://github.com/IvanLi-CN/husb311-rs?rev=630249e553d79d5c5610396be9b0bc91cefa8d6c#630249e553d79d5c5610396be9b0bc91cefa8d6c"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
+ "maybe-async-cfg",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1201,6 +1211,7 @@ dependencies = [
  "fusb302",
  "gc9307-async",
  "heapless 0.8.0",
+ "husb311",
  "ina226",
  "isolapurr-firmware-core",
  "smoltcp",

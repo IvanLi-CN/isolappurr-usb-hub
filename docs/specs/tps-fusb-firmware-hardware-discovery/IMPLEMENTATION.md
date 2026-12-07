@@ -4,6 +4,8 @@ The shared admission, discovery, safe-mismatch transport, profile build gate,
 catalog compatibility validation, and host post-flash checks are implemented.
 Discovery reports all three board topologies, including `tps-husb`, which has
 no release artifact yet and therefore reports `mismatch` against either image.
+The HUSB311 input TCPC is read through the typed `husb311` crate, pinned by
+revision, so discovery never writes its registers directly.
 The `tps-fusb` power/PD runtime remains behind the HIL gate described below:
 its VBUS gate is held disabled until the electrical and protocol evidence is
 available. No hardware marker is used at any stage.
