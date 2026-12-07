@@ -6,7 +6,7 @@
 - `just source-lengths` provides the local entrypoint.
 - `.github/workflows/ci.yml` runs the guard as a PR CI job.
 - Generated dashboard font data is allowlisted through `src/display_ui/dashboard_font.rs` and its `@generated` marker.
-- Oversized desktop, host-tool, firmware network, firmware entry, and Web dialog sources are split into smaller responsibility files without behavior changes.
+- Oversized desktop, host-tool, firmware network, firmware entry, and Web sources are split into smaller responsibility files without behavior changes. Web splits cover the dialog and power panels, the device runtime store/session/dispatch/polling hooks, the runtime support helpers, the domain hardware console test suite, and the end-to-end app specs.
 
 ## Validation
 

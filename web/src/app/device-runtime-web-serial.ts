@@ -5,12 +5,11 @@ import {
   getWebSerialDeviceTransport,
 } from "../domain/webSerialLinks";
 import {
-  type ActiveConnectionEndpoint,
   type JsonlEnvelope,
   jsonlTimeoutMsForMethod,
   recoverWifiClearLikeTimeout,
-  shouldForgetWebSerialTransport,
-} from "./device-runtime-support";
+} from "./device-runtime-jsonl";
+import type { ActiveConnectionEndpoint } from "./device-runtime-support";
 
 export type WebSerialDispatchResult<T> = {
   result: Result<T>;
@@ -109,4 +108,16 @@ export function createWebSerialEndpointRequester({
       });
     }
   };
+}
+
+export function shouldForgetWebSerialTransport(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("web serial transport is not connected") ||
+    normalized.includes("web serial transport disconnected") ||
+    normalized.includes("serial stream closed") ||
+    normalized.includes("the port is closed") ||
+    normalized.includes("the device has been lost")
+  );
 }
