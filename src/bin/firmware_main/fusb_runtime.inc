@@ -62,7 +62,7 @@
     let observed = hardware_discovery::probe_topology(&mut i2c0, &mut i2c1).await;
     let discovery_state = observed.classify();
     let compatibility = observed.compatibility(board_profile::COMPILED_PROFILE);
-    crate::set_hardware_discovery_state(discovery_state);
+    crate::set_hardware_discovery(observed);
     info!(
         "tps-fusb discovery: state={} compatibility={}",
         discovery_state.as_str(),
@@ -72,7 +72,7 @@
         #[cfg(feature = "net_http")]
         {
             let usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
-            safe_mismatch_console(usb, discovery_state, compatibility, Some(device_names)).await;
+            safe_mismatch_console(usb, observed, Some(device_names)).await;
         }
         #[cfg(not(feature = "net_http"))]
         loop {
@@ -87,12 +87,7 @@
     #[cfg(feature = "net_http")]
     {
         let usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
-        let _ = _spawner.spawn(fusb_diagnostics_console(
-            usb,
-            discovery_state,
-            compatibility,
-            device_names,
-        ));
+        let _ = _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names));
     }
 
     // U11 remains electrically inert until the output-source task owns the

@@ -4,8 +4,7 @@
 #[cfg(feature = "net_http")]
 async fn safe_mismatch_console(
     mut usb: UsbSerialJtag<'static, esp_hal::Async>,
-    discovery: isolapurr_firmware_core::hardware_discovery::DiscoveryState,
-    compatibility: isolapurr_firmware_core::hardware_discovery::ProfileCompatibility,
+    discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
     device_names: Option<&'static net::DeviceNames>,
 ) -> ! {
     use embedded_io_async::{Read as _, Write as _};
@@ -62,7 +61,6 @@ async fn safe_mismatch_console(
                     &mut response,
                     crate::board_profile::COMPILED_PROFILE,
                     discovery,
-                    compatibility,
                 );
                 let _ = write!(
                     response,
@@ -88,11 +86,10 @@ async fn safe_mismatch_console(
 #[embassy_executor::task]
 async fn fusb_diagnostics_console(
     usb: UsbSerialJtag<'static, esp_hal::Async>,
-    discovery: isolapurr_firmware_core::hardware_discovery::DiscoveryState,
-    compatibility: isolapurr_firmware_core::hardware_discovery::ProfileCompatibility,
+    discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
     device_names: &'static net::DeviceNames,
 ) -> ! {
-    safe_mismatch_console(usb, discovery, compatibility, Some(device_names)).await
+    safe_mismatch_console(usb, discovery, Some(device_names)).await
 }
 
 /// Run U10 independently of boot diagnostics. A protocol or I2C fault must

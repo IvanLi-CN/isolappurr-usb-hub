@@ -85,18 +85,17 @@
     .into_async();
     let mut sw2303_i2c = I2cAllowlist::new(sw2303_i2c);
     info!(
-        "profile-neutral discovery i2c: I2C0@{}kHz SDA=GPIO39 SCL=GPIO40 allowlist=[0x22]",
+        "profile-neutral discovery i2c: I2C0@{}kHz SDA=GPIO39 SCL=GPIO40 allowlist=[0x22,0x4e]",
         PD_I2C_KHZ
     );
 
     // Read only fixed-location topology discovery. No profile controller,
     // route, EEPROM, or power transaction is allowed before this gate.
-    let hardware_discovery =
+    let observed =
         hardware_discovery::probe_topology(&mut sw2303_i2c, &mut telemetry_i2c).await;
-    let discovery_state = hardware_discovery.classify();
-    let profile_compatibility =
-        hardware_discovery.compatibility(board_profile::COMPILED_PROFILE);
-    crate::set_hardware_discovery_state(discovery_state);
+    let discovery_state = observed.classify();
+    let profile_compatibility = observed.compatibility(board_profile::COMPILED_PROFILE);
+    crate::set_hardware_discovery(observed);
     info!(
         "hardware discovery: state={} compiled_profile={} compatibility={}",
         discovery_state.as_str(),
@@ -110,13 +109,7 @@
         #[cfg(feature = "net_http")]
         {
             let usb_serial = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
-            safe_mismatch_console(
-                usb_serial,
-                discovery_state,
-                profile_compatibility,
-                Some(device_names),
-            )
-            .await;
+            safe_mismatch_console(usb_serial, observed, Some(device_names)).await;
         }
         #[cfg(not(feature = "net_http"))]
         loop {

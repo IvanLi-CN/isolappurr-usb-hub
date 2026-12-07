@@ -1048,8 +1048,7 @@ fn write_usb_info_json(
     let _ = isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json_with_runtime(
         body,
         crate::board_profile::COMPILED_PROFILE,
-        crate::hardware_discovery_state(),
-        crate::hardware_profile_compatibility(),
+        crate::hardware_discovery(),
         Some(PSRAM_SIZE_BYTES.load(Ordering::Acquire)),
     );
     let _ = write!(

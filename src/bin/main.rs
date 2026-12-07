@@ -38,7 +38,7 @@ const COMPILED_HARDWARE_PROFILE: &str = env!("USB_HUB_COMPILED_PROFILE");
 use core::cell::RefCell;
 #[cfg(feature = "net_http")]
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use critical_section::Mutex;
 #[cfg(feature = "net_http")]
 use defmt::debug;
@@ -65,7 +65,7 @@ use esp_hal::{dma_buffers, handler, ram};
 use isolapurr_firmware_core::api_contract::{
     PORT_CAPABILITY_SCHEMA_V1, write_firmware_build_json, write_port_capabilities_json,
 };
-use isolapurr_firmware_core::hardware_discovery::{DiscoveryState, ProfileCompatibility};
+use isolapurr_firmware_core::hardware_discovery::{HardwareDiscoveryV1, ProfileCompatibility};
 #[cfg(feature = "net_http")]
 use isolapurr_firmware_core::identify::IdentifyState;
 use isolapurr_firmware_core::sw2303_power_gate::Sw2303PowerGate;
@@ -126,48 +126,22 @@ static mut DISPLAY_WORKBUF: [u8; WORKBUF_SIZE] = [0; WORKBUF_SIZE];
 
 static TPS_INT: Mutex<RefCell<Option<Input>>> = Mutex::new(RefCell::new(None));
 static TPS_INT_DIRTY: AtomicBool = AtomicBool::new(false);
-static HARDWARE_DISCOVERY_CODE: AtomicU8 = AtomicU8::new(0);
+static HARDWARE_DISCOVERY: Mutex<RefCell<Option<HardwareDiscoveryV1>>> =
+    Mutex::new(RefCell::new(None));
 #[cfg(feature = "net_http")]
 static PSRAM_SIZE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-pub(crate) fn set_hardware_discovery_state(state: DiscoveryState) {
-    let code = match state {
-        DiscoveryState::Unknown => 0,
-        DiscoveryState::Verified(
-            isolapurr_firmware_core::hardware_discovery::HardwareProfile::TpsSw,
-        ) => 1,
-        DiscoveryState::Verified(
-            isolapurr_firmware_core::hardware_discovery::HardwareProfile::TpsFusb,
-        ) => 2,
-        DiscoveryState::Conflicting => 3,
-    };
-    HARDWARE_DISCOVERY_CODE.store(code, Ordering::Release);
+pub(crate) fn set_hardware_discovery(discovery: HardwareDiscoveryV1) {
+    critical_section::with(|cs| {
+        HARDWARE_DISCOVERY.borrow(cs).replace(Some(discovery));
+    });
 }
 
-pub(crate) fn hardware_discovery_state() -> DiscoveryState {
-    match HARDWARE_DISCOVERY_CODE.load(Ordering::Acquire) {
-        1 => DiscoveryState::Verified(
-            isolapurr_firmware_core::hardware_discovery::HardwareProfile::TpsSw,
-        ),
-        2 => DiscoveryState::Verified(
-            isolapurr_firmware_core::hardware_discovery::HardwareProfile::TpsFusb,
-        ),
-        3 => DiscoveryState::Conflicting,
-        _ => DiscoveryState::Unknown,
-    }
+/// The complete read-only observations. Nothing is inferred before the probe
+/// has run: an empty observation set classifies as `unknown`.
+pub(crate) fn hardware_discovery() -> HardwareDiscoveryV1 {
+    critical_section::with(|cs| HARDWARE_DISCOVERY.borrow(cs).borrow().unwrap_or_default())
 }
-
-pub(crate) fn hardware_profile_compatibility() -> ProfileCompatibility {
-    match hardware_discovery_state() {
-        DiscoveryState::Verified(profile) if board_profile::is_profile_match(profile) => {
-            ProfileCompatibility::Match
-        }
-        DiscoveryState::Verified(_) => ProfileCompatibility::Mismatch,
-        DiscoveryState::Unknown | DiscoveryState::Conflicting => ProfileCompatibility::NotVerified,
-    }
-}
-
-#[cfg(feature = "net_http")]
 #[derive(Clone, Copy)]
 enum WifiProvisioningCommand {
     Store(provisioning::WifiCredentials),

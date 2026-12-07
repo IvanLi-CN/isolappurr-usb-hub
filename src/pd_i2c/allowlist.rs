@@ -1,14 +1,20 @@
 use embedded_hal::i2c::{ErrorKind, ErrorType};
 use embedded_hal_async::i2c::{I2c, Operation};
+use isolapurr_firmware_core::hardware_discovery::{FUSB302_ADDRESS_7BIT, HUSB311_ADDRESS_7BIT};
 
 use super::SW2303_ADDR_7BIT;
 
 pub const FUSB302_ADDR_7BIT: u8 = fusb302::DEFAULT_ADDRESS;
 
+/// The discovery contract and the FUSB302 driver must name one address.
+const _: () = assert!(FUSB302_ADDR_7BIT == FUSB302_ADDRESS_7BIT);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PdI2cAddr {
     Sw2303,
     Fusb302,
+    /// Input sink TCPC populated by the `tps-husb` board.
+    Husb311,
 }
 
 impl PdI2cAddr {
@@ -16,6 +22,7 @@ impl PdI2cAddr {
         match self {
             Self::Sw2303 => SW2303_ADDR_7BIT,
             Self::Fusb302 => FUSB302_ADDR_7BIT,
+            Self::Husb311 => HUSB311_ADDRESS_7BIT,
         }
     }
 }
@@ -43,7 +50,10 @@ pub struct I2cAllowlist<I2C> {
 }
 
 fn ensure_allowed_address<E>(address: u8) -> Result<(), I2cAllowlistError<E>> {
-    if address == SW2303_ADDR_7BIT || address == FUSB302_ADDR_7BIT {
+    if address == SW2303_ADDR_7BIT
+        || address == FUSB302_ADDR_7BIT
+        || address == HUSB311_ADDRESS_7BIT
+    {
         Ok(())
     } else {
         Err(I2cAllowlistError::NotAllowedAddress(address))

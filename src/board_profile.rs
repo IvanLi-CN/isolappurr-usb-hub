@@ -33,14 +33,6 @@ pub const BOOT_SAFETY_ORDER: [BootSafetyStep; 8] = [
     BootSafetyStep::I2cOpenDrainIdle,
 ];
 
-pub const fn is_profile_match(discovered: HardwareProfile) -> bool {
-    matches!(
-        (COMPILED_PROFILE, discovered),
-        (HardwareProfile::TpsSw, HardwareProfile::TpsSw)
-            | (HardwareProfile::TpsFusb, HardwareProfile::TpsFusb)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::{BOOT_SAFETY_ORDER, BootSafetyStep};

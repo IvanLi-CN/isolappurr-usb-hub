@@ -32,8 +32,7 @@ fn write_info_json(
     let _ = write_hardware_descriptor_json(
         body,
         crate::board_profile::COMPILED_PROFILE,
-        crate::hardware_discovery_state(),
-        crate::hardware_profile_compatibility(),
+        crate::hardware_discovery(),
     );
     let _ = core::write!(
         body,
