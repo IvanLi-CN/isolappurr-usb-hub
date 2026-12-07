@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import { useAddDeviceUi } from "../../app/add-device-ui";
 import { useDeviceRuntime } from "../../app/device-runtime";
-import { resolveTransportBadgeState } from "../../app/device-runtime-support";
+import { resolveTransportBadgeState } from "../../app/device-runtime-transport-selection";
 import type { StoredDevice } from "../../domain/devices";
 import { getLocalUsbDeviceLink } from "../../domain/localUsbLinks";
 import { getWebSerialDeviceTransport } from "../../domain/webSerialLinks";

@@ -4,7 +4,7 @@ import {
   clearPowerLockResume,
   getStablePowerLockOwner,
   markPowerLockHeld,
-} from "./device-runtime-support";
+} from "./device-runtime-power-lock-owner";
 
 export function createRuntimeRpcRequestId(): string {
   if (

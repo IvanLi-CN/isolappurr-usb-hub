@@ -32,11 +32,13 @@ import type {
 } from "./cross-tab-runtime";
 import { createDeviceNameActions } from "./device-runtime-name-actions";
 import {
-  applyOptimisticPowerConfig,
   clearPowerLockResume,
+  getStablePowerLockOwner,
+} from "./device-runtime-power-lock-owner";
+import {
+  applyOptimisticPowerConfig,
   type DeviceRuntime,
   type DeviceTransport,
-  getStablePowerLockOwner,
   staleRuntimeMutationError,
 } from "./device-runtime-support";
 

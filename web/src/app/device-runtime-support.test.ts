@@ -1,23 +1,28 @@
 import { describe, expect, test } from "bun:test";
-
 import {
-  applyOptimisticPowerConfig,
+  runQueuedDeviceRequest,
+  runQueuedDeviceRequestWithAuthorization,
+} from "./device-runtime-jsonl";
+import {
   canResumePowerLock,
   clearPowerLockResume,
+  getStablePowerLockOwner,
+  markPowerLockHeld,
+} from "./device-runtime-power-lock-owner";
+import {
+  applyOptimisticPowerConfig,
   crossTabRuntimeTimeoutResult,
   type DeviceRuntime,
   fenceRuntimeMutationResult,
-  getStablePowerLockOwner,
   isRuntimeIdentityVerifiedForBinding,
-  markPowerLockHeld,
-  resolveActiveDeviceTransport,
-  resolveOrderedDeviceTransports,
-  runQueuedDeviceRequest,
-  runQueuedDeviceRequestWithAuthorization,
   runtimeMutationDispatchError,
   runtimeMutationIdentityError,
   takeoverRecoveryError,
 } from "./device-runtime-support";
+import {
+  resolveActiveDeviceTransport,
+  resolveOrderedDeviceTransports,
+} from "./device-runtime-transport-selection";
 
 const STALE_LOCAL_USB_DEVICE = {
   id: "856a141cdbd4",

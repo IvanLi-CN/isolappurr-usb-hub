@@ -26,7 +26,7 @@
 - `web/src/ui/errors/MissingDeviceState.tsx`
 - `web/src/ui/errors/NotFoundPage.stories.tsx`
 - `web/src/ui/errors/MissingDeviceState.stories.tsx`
-- `web/e2e/app.spec.ts`
+- `web/e2e/app-routes.spec.ts`
 
 ## References
 

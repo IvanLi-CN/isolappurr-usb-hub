@@ -4,26 +4,32 @@ import { createDemoDesktopAgent } from "../domain/desktopAgent";
 import { LocalUsbAgentHttpError } from "../domain/hardwareConsole";
 import { ensureDemoFetchInterceptor, resetDemoModeSession } from "./demo-mode";
 import {
+  jsonlTimeoutMsForMethod,
+  runQueuedDeviceRequest,
+} from "./device-runtime-jsonl";
+import {
+  localUsbErrorToDeviceApiError,
+  resetLocalUsbRuntimeState,
+  shouldResetLocalUsbConnectionCache,
+  shouldReuseLocalUsbAgentForDemoMode,
+} from "./device-runtime-local-usb";
+import {
   httpRequestBaseUrlForDevice,
   isDevicePollCurrent,
   isRuntimeIdentityVerifiedForBinding,
   isRuntimeIdentityVerifiedForTransport,
-  jsonlTimeoutMsForMethod,
-  localUsbErrorToDeviceApiError,
-  orderedDeviceTransports,
   resetDeviceRuntimeConnectionState,
-  resetLocalUsbRuntimeState,
-  resolveActiveDeviceTransport,
   resolvePolledActiveEndpoint,
-  resolveTransportBadgeState,
-  runQueuedDeviceRequest,
   runtimeMutationIdentityError,
   shortApiError,
-  shouldForgetWebSerialTransport,
-  shouldResetLocalUsbConnectionCache,
-  shouldReuseLocalUsbAgentForDemoMode,
   takePendingDevicePollBaseUrl,
 } from "./device-runtime-support";
+import {
+  orderedDeviceTransports,
+  resolveActiveDeviceTransport,
+  resolveTransportBadgeState,
+} from "./device-runtime-transport-selection";
+import { shouldForgetWebSerialTransport } from "./device-runtime-web-serial";
 
 function mockDemoSessionStorage() {
   const store = new Map<string, string>();

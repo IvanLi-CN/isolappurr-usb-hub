@@ -3,10 +3,10 @@ import type { PowerConfigResponse, Result } from "../domain/deviceApi";
 import type { StoredDevice } from "../domain/devices";
 import {
   canResumePowerLock,
-  type DeviceRuntime,
   getStablePowerLockOwner,
   markPowerLockHeld,
-} from "./device-runtime-support";
+} from "./device-runtime-power-lock-owner";
+import type { DeviceRuntime } from "./device-runtime-support";
 
 type RunDeviceCommand = <T>(
   deviceId: string,
