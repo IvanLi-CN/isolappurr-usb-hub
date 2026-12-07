@@ -14,6 +14,7 @@
 - 网表入口：`hardware/tps-husb/netlist.enet`；旧版各有独立网表。
 - `DC_CE`: MCU GPIO35，High 禁止 DC 受控路径，Low 或高阻允许 U20 按自身条件工作。
 - `PDIN`: USB 输入 VBUS；`VSYS`: 两路输入汇合的系统供电网络。
+- `U10`: 输入 sink TCPC `HUSB311BLA`，位于 `SDA2/SCL2` 与 `INT2`；地址与身份寄存器见 [HUSB311 数据手册摘录](../../datasheets/husb311-datasheet.md)，检出判据与降级边界由 [`hardware-profile-compatibility`](../hardware-profile-compatibility/SPEC.md) 拥有。
 
 ## Requirements
 
@@ -64,9 +65,10 @@
 
 ## Related ADRs
 
-None
+- [`../../adr/0004-input-tcpc-selection.md`](../../adr/0004-input-tcpc-selection.md)
 
 ## References
 
 - `./IMPLEMENTATION.md`
 - `./HISTORY.md`
+- [`docs/datasheets/husb311-datasheet.md`](../../datasheets/husb311-datasheet.md)

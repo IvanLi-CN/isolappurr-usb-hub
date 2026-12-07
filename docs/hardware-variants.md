@@ -59,3 +59,5 @@
 - `tps-husb` MCU 使用规范：[`docs/mcu-resource-allocation-tps-husb.md`](mcu-resource-allocation-tps-husb.md)
 - `tps-husb` 网表检查清单：[`docs/netlist/tps-husb-checklist.md`](netlist/tps-husb-checklist.md)
 - `tps-husb` 长期规格：[`tps-husb`](specs/tps-husb-dual-pd-hardware/SPEC.md)
+- 各 variant 共用的 profile 检出与降级合同：[`hardware-profile-compatibility`](specs/hardware-profile-compatibility/SPEC.md)
+- `tps-husb` 输入 TCPC 器件事实：[`docs/datasheets/husb311-datasheet.md`](datasheets/husb311-datasheet.md)

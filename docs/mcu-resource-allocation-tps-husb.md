@@ -14,7 +14,7 @@ profile 视为已实现固件。
 | 36 | `TPS_USB_C_VBUS_EN` | 初始 Low；控制输出 VBUS gate |
 | 37 | `CE_TPS` | 初始 High；控制 TPS55288 使能下拉 |
 | 38 | `INT2` | 高阻共享告警；U10/U17/U23 来源 |
-| 39/40 | `SDA2/SCL2` | I2C0；U10 HUSB311BLA、U14 TPS55288、U17/U21/U23 |
+| 39/40 | `SDA2/SCL2` | I2C0；U10 HUSB311BLA（`0x4E`）、U14 TPS55288、U17/U21/U23 |
 | 47 | `LED_TPS` | 开漏释放为关，Low 吸电流点亮 |
 
 `RN4` 在 MCU 复位/高阻时将 GPIO35、GPIO36 对应网络下拉，并将
@@ -28,6 +28,16 @@ profile 视为已实现固件。
 U10 HUSB311BLA 与 U11 FUSB302B 的寄存器和驱动合同不同，不得沿用
 原双 FUSB302B 输入驱动。输入状态机仅在 USB 已确认能承载系统电源时
 允许将 `DC_CE` 置 High；DC-only、复位和 USB 掉电时保持 Low。
+
+U10 无 VBUS ADC、无电流测量，也无 RESET/EN/ADDR 引脚。手册的标准寄存器表里没有
+复位寄存器，但 vendor 区 `0xA0` 有软复位（两份独立实现佐证，手册未记载）：异常
+恢复应走它，并在其后的初始化窗口内只读 `0x00`–`0x0F`。两颗 INA226 分别测
+`VOUT_TPS`（U17）与 USB-A 输出的 `P1_VBUS`（U13）。
+
+profile 检出 U10 时必须比较完整身份寄存器对，不得套用 FUSB302B 的高半字节
+判据；HUSB311BLA 的 `VENDOR_ID` 低字节会命中该判据，原因与期望值见
+[HUSB311 数据手册摘录](datasheets/husb311-datasheet.md)，
+判据与降级边界见 [硬件 profile 与实物匹配合同](specs/hardware-profile-compatibility/SPEC.md)。
 
 调试接口 U15 的 1–5 脚依次为 `GND/U0TX/U0RX/BOOT0/CHIP_EN`；
 6、7 脚为接地安装脚。U14 TPS55288 的 R28/R30 数值保持网表原样，

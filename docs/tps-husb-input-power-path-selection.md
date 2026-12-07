@@ -2,12 +2,17 @@
 
 事实来源为 [本版网表](../hardware/tps-husb/netlist.enet)，不适用于 `tps-fusb`
 或 `tps-sw`。输入目标为 DC 6–28 V、USB 5–28 V、10 A；30 V 只作为极限
-检查点。
+检查点。USB 侧的 28 V 目标依赖 MCU 实现的 PD 3.1 EPR 协商（尚未实现）：U10 只作 PHY；
+厂商应用文章称其支持 PD 3.1 与 140W（28V/5A），而数据手册与选型表标
+PD 3.0 / 100 W，实物结果须在 bring-up 中验证。依据与风险见
+[ADR 0004](adr/0004-input-tcpc-selection.md)。
 
 | 路径 | 拓扑 | 控制边界 |
 | --- | --- | --- |
 | DC | U20 + Q2/Q3，`DCIN -> DCVS -> VSYS` | 双 NMOS 理想二极管及高侧关断；Q5 可将 U20 `EN/UVLO` 拉低 |
 | USB | U25 + Q10，`PDIN -> VSYS` | 单 NMOS 理想二极管；反向阻断，正向体二极管仍导通 |
+
+USB 路的上游 PD 协商由 MCU（TCPM）负责；U10 `HUSB311BLA` 输入 sink TCPC 只承载 CC 逻辑与 PD 报文，不参与 `PDIN -> VSYS` 的通断。
 
 U20 pin 2/3=`DCIN`、pin 4=`DC_SW`、pin 5=`DC_OV`、pin 6=`DC_UVLO`、
 pin 9=`VSYS`、pin 10/12=`DCVS`。R20=75 kΩ/R26=22 kΩ 是 UVLO

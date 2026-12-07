@@ -120,3 +120,49 @@
   The saved per-protocol high-voltage and current-limit toggles that extend the
   basic protocol on/off matrix, including QC2.0/QC3.0/PE2.0 20 V support and
   the shared non-PD 12 V path for FCP/AFC/SFCP.
+
+## Hardware variants and profiles
+
+- `hardware variant`
+  A distinct hub board design with its own netlist, power path, and PD
+  controller population. The current variants are `tps-sw`, `tps-fusb`, and
+  `tps-husb`. They coexist and never replace one another.
+  _Avoid_: board revision, model, firmware version
+
+- `compiled profile`
+  The hardware variant a firmware image was built for. It is fixed at build
+  time and is the only source of that image's hardware capabilities.
+  _Avoid_: detected board, runtime variant
+
+- `detected profile`
+  The variant the running firmware concludes from read-only evidence on a
+  fixed set of populated component locations. It only decides whether the
+  **compiled profile** may act.
+  _Avoid_: real board, actual hardware, true variant
+
+- `profile compatibility`
+  The relation between a device's **compiled profile** and its
+  **detected profile**, reported as `match`, `mismatch`, or `not_verified`.
+  Only `match` permits hardware-affecting commands.
+  _Avoid_: firmware match, version match, board check
+
+- `not_verified`
+  The device found no positive conclusion about its own hardware. It is not a
+  mismatch and it is not a capability statement; it must never be presented as
+  `unsupported`.
+  _Avoid_: unknown error, unsupported board
+
+- `input sink TCPC`
+  The Type-C port controller on the upstream input of a variant whose PD policy
+  engine is the MCU. It terminates CC and PD signaling and carries only the
+  messages the MCU constructs.
+
+- `output source PHY`
+  The Type-C port controller on the downstream USB-C port of a variant whose PD
+  policy engine is the MCU. It transmits only the source capabilities the MCU
+  constructs.
+
+- `autonomous PD controller`
+  A port controller that owns its own PD negotiation, so the MCU constructs no
+  messages for it. `tps-sw` uses one on each side: `CH224Q` on the input and
+  `SW2303` on the output.
