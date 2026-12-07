@@ -27,8 +27,9 @@ not usable.
   EEPROM, Flash, a label, or host-side storage.
 - Keep `device_id` as the sole owner-facing device identity. Board topology is
   compatibility evidence, not device identity.
-- Keep `tps-sw` and `tps-fusb` as separate compile-time profiles and separate
-  release artifacts. A universal application image is not a goal.
+- Keep each board profile a separate compile-time profile and a separate release
+  artifact. `tps-sw` and `tps-fusb` are released; `tps-husb` is detectable but
+  has no released artifact. A universal application image is not a goal.
 - Do not scan I2C buses. The discovery implementation may address only the
   explicitly named devices below, and may make only non-mutating reads.
 - A negative observation never identifies a board. Timeouts, NACKs, partial
@@ -51,6 +52,12 @@ were also compared; unchanged nets are deliberately not variant evidence.
 Passive-value, layout, thermal, and BOM changes that do not reach an
 MCU-controlled or MCU-observed interface remain hardware bring-up work, not
 firmware compatibility evidence.
+
+The columns below are the two released boards. `tps-husb` differs from
+`tps-fusb` in the input TCPC part at U10, the input TVS and MOSFET selection,
+and the USB input power path; those differences belong to the `tps-husb` topic
+([`docs/specs/tps-husb-dual-pd-hardware/SPEC.md`](../tps-husb-dual-pd-hardware/SPEC.md))
+and are not duplicated here.
 
 | Boundary | `tps-sw` | `tps-fusb` | Required design response |
 | --- | --- | --- | --- |
@@ -116,6 +123,7 @@ The required positive topology anchors are:
 | --- | --- | --- |
 | `tps-fusb` | U10 FUSB302B family ID at I2C0 `0x22` and U11 FUSB302B family ID at I2C1 `0x22`; both IDs must satisfy the documented `0x9x` family encoding and be stable across repeated reads | A single FUSB response, a reset/configure operation, or an inferred missing device is insufficient. |
 | `tps-sw` | U17 INA226 at I2C1 `0x41`, with both read-only manufacturer ID and die ID equal to the production HIL baseline (`0x5449`, `0x2260`) across repeated reads | SW2303 is excluded because it is unpowered in `BootSafety`. CH224Q is excluded from the initial predicate because it has no immutable ID and can share the FUSB address. |
+| `tps-husb` | U10 HUSB311 at I2C0 `0x4E`, with both read-only identity registers equal to the production values (`VENDOR_ID` `0x2E99`, `PRODUCT_ID` `0x0311`) across repeated reads, plus the U11 FUSB302B family ID at I2C1 `0x22` | The `VENDOR_ID` low byte `0x99` is never used alone or as a high nibble: it lies inside the FUSB302B family range. A HUSB311 identity without the U11 FUSB302B anchor is an incomplete vector. |
 
 The U17 INA226 is powered from 3.3 V on both boards but is placed on different
 buses. Its exact two-register signature at I2C1 is a positive, location-bound
@@ -125,10 +133,11 @@ after a later non-mutating contract exists, but it cannot promote a result from
 
 Decision rules:
 
-1. Complete FUSB vector only: `Verified(tps-fusb)`.
-2. Complete INA U17/I2C1 vector only: `Verified(tps-sw)`.
-3. Both complete: `Conflicting`.
-4. Every other result: `Unknown`.
+1. Complete FUSB302B pair vector only: `Verified(tps-fusb)`.
+2. Complete HUSB311 input plus FUSB302B output vector only: `Verified(tps-husb)`.
+3. Complete INA U17/I2C1 vector only: `Verified(tps-sw)`.
+4. More than one complete vector: `Conflicting`.
+5. Every other result: `Unknown`.
 
 Every register selection/read is retried with bounded timeouts. The raw
 observations, error kind, retry count, and evidence schema are retained in the
@@ -141,11 +150,18 @@ Each artifact exposes:
 ```json
 {
   "compiledProfile": "tps-sw",
-  "hardwareDiscovery": {
+  "discovery": {
     "schema": 1,
     "state": "verified",
     "detectedProfile": "tps-sw",
-    "evidence": []
+    "evidence": [
+      {
+        "location": "U10",
+        "address": "0x22",
+        "result": "fusb302b",
+        "stableReads": 2
+      }
+    ]
   },
   "compatibility": "match",
   "hardwareCapabilities": {}
@@ -153,6 +169,9 @@ Each artifact exposes:
 ```
 
 `compiledProfile`, `detectedProfile`, and `compatibility` are separate fields.
+`detectedProfile` is one of `tps-sw`, `tps-fusb`, or `tps-husb`, and is `null`
+when no single vector is complete. `evidence` reports one item per probed
+location, including the locations that did not answer.
 The old hard-coded `device.variant` field is removed from compatibility
 decisions. A matching artifact may enter its normal runtime only after
 `Verified` plus `Match`. An artifact with `Verified` plus `Mismatch` enters
@@ -278,6 +297,9 @@ from multi-profile flashing.
   `Verified(tps-fusb)`; no result follows from only one FUSB response.
 - Given `tps-sw`, when the I2C1 U17 INA226 ID pair is valid, then every profile
   reports `Verified(tps-sw)` without accessing SW2303.
+- Given `tps-husb`, when the U10 HUSB311 identity pair and the U11 FUSB302B ID
+  are valid, then every profile reports `Verified(tps-husb)`; a lone `0x99`
+  byte never produces `Verified(tps-fusb)`.
 - Given a wrong image, unknown evidence, conflicting evidence, an I2C failure,
   or a failed RAM probe, when boot or preflight completes, then TPS, VBUS gate,
   input PMOS active enhancement, USB-A power, USB data paths, and

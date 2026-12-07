@@ -2,6 +2,8 @@
 
 The shared admission, discovery, safe-mismatch transport, profile build gate,
 catalog compatibility validation, and host post-flash checks are implemented.
+Discovery reports all three board topologies, including `tps-husb`, which has
+no release artifact yet and therefore reports `mismatch` against either image.
 The `tps-fusb` power/PD runtime remains behind the HIL gate described below:
 its VBUS gate is held disabled until the electrical and protocol evidence is
 available. No hardware marker is used at any stage.
@@ -13,6 +15,9 @@ available. No hardware marker is used at any stage.
   other result.
 - Verify both FUSB302B family IDs on `tps-fusb`, including repeated reads on
   I2C0 and I2C1 while all power controls are inactive.
+- Read the HUSB311 identity register pair (U10, I2C0 `0x4E`) on a `tps-husb`
+  sample and record the accepted `VENDOR_ID`/`PRODUCT_ID` values. The pair is
+  compared as a whole; the `VENDOR_ID` low byte `0x99` is never used alone.
 - Scope GPIO2/4/5/15/16/34/35/36/37/47 during reset, USB download mode,
   brownout, watchdog reset, and the first application instructions. Confirm
   PMOS active enhancement, USB-A power, CH442E data paths, TPS enable, and
@@ -37,6 +42,9 @@ available. No hardware marker is used at any stage.
 3. Add pure, host-testable types under `crates/isolapurr-firmware-core/` for:
    `HardwareProfile`, `DiscoveryState`, `EvidenceObservation`,
    `HardwareDiscoveryV1`, `Compatibility`, and the catalog compatibility rule.
+   The per-location evidence types (`Fusb302Evidence`, `Husb311Evidence`,
+   `Ina226Evidence`), the reported `DiscoveryEvidence` items, and the
+   profile-derived `HardwareCapabilities` live there as well.
 4. Add a board-neutral firmware module for `BootSafety` and a bounded
    `TopologyDetector`. Its platform adapter owns only GPIO8/9/39/40 and the
    named read-only transactions.
