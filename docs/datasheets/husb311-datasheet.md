@@ -72,11 +72,11 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 | --- | --- |
 | 告警 | `0x10 ALERTL`、`0x11 ALERTH`，写 1 清零；`0x12`/`0x13` 为掩码 |
 | 角色与 CC | `0x1A ROLE_CONTROL`（b1:0 CC1、b3:2 CC2，取值 01 Rp / **10 Rd** 作 sink；b6 DRP）、`0x19 TCPC_CONTROL`（b0 PLUG_ORIENT，b1 BIST） |
-| CC 状态 | `0x1D CC_STATUS`（b4 Connect_RESULT：0 = Rp/源，1 = Rd/宿；b3:2 CC2、b1:0 CC1 档位） |
+| CC 状态 | `0x1D CC_STATUS`：b5 Look4Connection、b4 Connect_RESULT（0 = 正呈现 Rp，1 = 正呈现 Rd）、b3:2 CC2、b1:0 CC1。**CCx 档位必须按角色解码**：呈现 Rp 时 00 Open / 01 Ra / 10 Rd / 11 保留；呈现 Rd 时 00 Open / 01 Default / 10 1.5 A / 11 3.0 A。`ROLE_CONTROL`（`0x1A`）的 CCx 编码不同：00 保留 / 01 Rp / 10 Rd / 11 Open |
 | VBUS 存在 | `0x1E POWER_STATUS`：b3 = 存在检测使能（复位值 1，**不是**存在状态）；b2 = 存在状态（边沿触发比较器，4 V 置位 / 3.8 V 释放）；b6 = `TCPC_INITIAL`（0 = 初始化完成，1 = 仍在初始化） |
 | 报文层 | `0x2E MESSAGE_HEADER_INFO`：b2:1 `USBPD_SPECREV`（复位 `01b` = Revision 2.0，`10b` = **Revision 3.0**）；b4 CABLE_PLUG、b3 DATA_ROLE、b0 POWER_ROLE |
-| RX 缓冲 | `0x30 RX_BYTE_COUNT`、`0x31 RX_BUF_FRAME_TYPE`、`0x32`/`0x33` 报文头、`0x34`–`0x4F` 七个 32 位数据对象 |
-| TX 缓冲 | `0x50 TX_BUF_FRAME_TYPE`（b5:4 重试次数，b2:0 帧类型）、`0x51 TX_BYTE_COUNT`、`0x52`/`0x53` 报文头、`0x54`–`0x6F` |
+| RX 缓冲 | `0x30 RX_BYTE_COUNT`（**从 `0x31` 起算、上限 31、CableReset 时为 `0x01`**，随 `RX_SOP_MSG_STATUS` 告警清除）、`0x31 RX_BUF_FRAME_TYPE`、`0x32`/`0x33` 报文头（字节 0 = bits 7..0）、`0x34`–`0x4F` 七个 32 位数据对象。缓冲可容两组报文 |
+| TX 缓冲 | `0x50 TX_BUF_FRAME_TYPE`（b5:4 重试次数 0–3、b2:0 帧类型 `111b` = BIST Carrier Mode 2；**写它触发发送**）、`0x51 TX_BYTE_COUNT`（报文头 + 数据对象，**须与两者一次写入**）、`0x52`/`0x53` 报文头、`0x54`–`0x6F` 七个 32 位数据对象 |
 | VCONN | `0x1C POWER_CONTROL`：Rev 2.10 的 b1/b0 标为保留；Rev 2.6 为 `VCONN_POWER_SPT`/`EN_VCONN`。sink 不需要 VCONN 供电 |
 | 故障 | `0x1F FAULT_STATUS`：b0 `I2C_ERROR` 有效；b7/b1 在 Rev 2.10 标为保留，Rev 2.6 为 `VCON_OV`/`VCON_OC` |
 | 接收使能 | `0x2F RECEIVE_DETECT`（b6..b0 分别使能 Cable Reset / Hard Reset / `SOP_DBG''` / `SOP_DBG'` / `SOP''` / `SOP'` / `SOP`） |
@@ -87,8 +87,15 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 - **无可见的 VBUS 测量寄存器**：手册列有 4–22 V 测量范围，但结果没有寄存器
   可读；电流无测量寄存器。板上只有 4 V / 3.8 V 的 VBUS 存在比较器可用，
   输入侧电压与电流必须由外部器件测量。
-- **无复位寄存器**。只有上电复位和两个 FIFO 指针复位命令；异常恢复只能
+- **标准寄存器表里没有复位寄存器，但 vendor 区有**。两份独立实现都在 `0xA0` 写 `1`
+  执行软复位（RT1711H 风格），Linux 内核驱动把 `0x80`–`0xFF` 标为 vendor 定义区。
+  本手册未记载该寄存器，因此它是实现事实、不是手册事实。软复位后仅 `0x00`–`0x0F`
+  保证可读，须等 `POWER_STATUS.TCPC_INITIAL` 清零；常规异常恢复走软复位，不必
   依赖断电重新上电。
+- **多处功能位在 Rev 2.10 标 Not Support**：`POWER_CONTROL`（`0x1C`）的放电与电压
+  告警控制、`FAULT_STATUS`（`0x1F`）除 b0 `I2C_ERROR` 外的全部故障位、
+  `POWER_STATUS`（`0x1E`）的 b0/b4/b5/b7、`POWER_STATUS_MASK`（`0x14`）的 b0/b4/b5，
+  以及两个 VBUS 电压告警位。实现不得据此推断可用能力。
 - **无 RESET / EN / ADDR 引脚**，QFN-14L 第 8 脚仅为 NC。
 - 数据手册与选型表只标 PD 3.0、最高 100 W（`USBPD_REV = 0x20`，排除 Fast Role
   Swap 与 Unchunked Message）；厂商应用文章标 PD 3.1 与 140 W，见下节。
@@ -141,12 +148,14 @@ EPR 的实物结果须在 bring-up 中记录；选型与风险见
 
 ## 手册自身的不一致（实现时不得据此推断）
 
-1. `POWER_STATUS[3:2]` 的描述引用了 `0x90[1]`，但该寄存器不在 Table 7 中，
-   寄存器表止于 `0x6F`，`0x20`–`0x22` 标为保留。不能在固件里按描述去访问 `0x90`。
-2. 电气表列出「VBUS Measure Range 4–22 V」，但寄存器表中没有可读取该结果的
+1. 电气表列出「VBUS Measure Range 4–22 V」，但寄存器表中没有可读取该结果的
    寄存器；`VBUS_MEASURE_ALARM`（`0x25` b2）与 `VBUS_VOL_MONITOR`（`0x1C` b6）
    均标注 Not Supported。
-3. `ALERTL` b7 `ALARM_VBUS_VOLTAGE_H` 标注 Not Support。
+2. `ALERTL` b7 `ALARM_VBUS_VOLTAGE_H` 标注 Not Support。
+
+`0x90` 不属于以上矛盾：`POWER_STATUS[3:2]` 描述的是它的行为，而 Table 7 只覆盖
+标准区（`0x00`–`0x6F`）；`0x80`–`0xFF` 是 vendor 区，内核驱动把 `0x90` 命名为
+`TCPC_POWER`。本驱动的 VBUS 存在检测依赖该位的复位值 `1`，因此不写它。
 
 ## 版本差异
 
