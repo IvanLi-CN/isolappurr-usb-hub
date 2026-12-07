@@ -50,7 +50,8 @@
 - `web/src/pages/useBundledFirmwareManifest.ts`
 - `.github/workflows/release.yml`
 - `.github/workflows/pages.yml`
-- `web/e2e/app.spec.ts`
+- `web/e2e/pwa-install.spec.ts`
+- `web/e2e/standalone-recovery.spec.ts`
 
 ## References
 

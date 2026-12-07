@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CrossTabRuntimeLeaseState } from "../../app/cross-tab-runtime";
+import { canResumePowerLock } from "../../app/device-runtime-power-lock-owner";
 import type { SharedRuntimeCommandState } from "../../app/device-runtime-support";
-import { canResumePowerLock } from "../../app/device-runtime-support";
 import type {
   IdleBiasResponse,
   PdDiagnosticsResponse,

@@ -3,10 +3,10 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { DeviceApiError, Result } from "../domain/deviceApi";
 import type { RuntimeRpcMethod } from "./cross-tab-runtime";
 import { MUTATION_FENCE_RENEW_INTERVAL_MS } from "./cross-tab-runtime";
-import {
-  type DeviceRuntime,
-  runQueuedDeviceRequest,
-  type SharedRuntimeCommandKind,
+import { runQueuedDeviceRequest } from "./device-runtime-jsonl";
+import type {
+  DeviceRuntime,
+  SharedRuntimeCommandKind,
 } from "./device-runtime-support";
 
 type UpdateRuntimeState = Dispatch<
