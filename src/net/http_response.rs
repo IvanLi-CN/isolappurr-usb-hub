@@ -3,17 +3,30 @@ use isolapurr_firmware_core::api_contract::{
 };
 use isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json;
 
-fn write_info_json(body: &mut String, device_names: &DeviceNames, wifi: WifiState) {
+fn write_info_json(
+    body: &mut String,
+    device_names: &DeviceNames,
+    wifi: WifiState,
+    display_name: Option<DeviceDisplayName>,
+) {
     let mac = format_mac_lower(device_names.mac);
     let ipv4 = wifi.ipv4.map(format_ipv4);
     let wifi_state_s = wifi_state_str(wifi.state);
     let _ = core::write!(
         body,
-        "{{\"device\":{{\"device_id\":\"{}\",\"hostname\":\"{}\",\"fqdn\":\"{}\",\"mac\":\"{}\",\"variant\":\"{}\",\"hardware\":",
+        "{{\"device\":{{\"device_id\":\"{}\",\"hostname\":\"{}\",\"fqdn\":\"{}\",\"mac\":\"{}\",\"display_name\":",
         device_names.device_id.as_str(),
         device_names.hostname.as_str(),
         device_names.hostname_fqdn.as_str(),
         mac.as_str(),
+    );
+    match display_name {
+        Some(name) => write_json_string(body, name.as_str()),
+        None => body.push_str("null"),
+    }
+    let _ = core::write!(
+        body,
+        ",\"variant\":\"{}\",\"hardware\":",
         crate::board_profile::COMPILED_PROFILE_NAME,
     );
     let _ = write_hardware_descriptor_json(
@@ -46,7 +59,7 @@ fn write_info_json(body: &mut String, device_names: &DeviceNames, wifi: WifiStat
         }
     }
     let _ = core::write!(body, ",\"is_static\":{}", wifi.is_static);
-    let _ = body.push_str("}},\"capabilities\":{\"identify\":true}}");
+    let _ = body.push_str("}},\"capabilities\":{\"identify\":true,\"device_name\":true}}");
 }
 
 fn write_port_telemetry_json(body: &mut String, telemetry: &ApiPortTelemetry) {
@@ -257,7 +270,11 @@ fn write_usb_c_display_mode_json(
     let _ = body.push_str(",\"label\":");
     let mut mode_buf = [0u8; isolapurr_usb_hub::display_ui::USB_C_DISPLAY_TEXT_CAPACITY];
     let len = isolapurr_usb_hub::display_ui::format_port_mode_text(mode, &mut mode_buf);
-    let label = core::str::from_utf8(&mode_buf[..len]).unwrap_or("OFF");
+    let label = match mode {
+        isolapurr_usb_hub::display_ui::NormalUiPortMode::Pd => "PD Fixed",
+        isolapurr_usb_hub::display_ui::NormalUiPortMode::Unknown => "Unknown",
+        _ => core::str::from_utf8(&mode_buf[..len]).unwrap_or("OFF"),
+    };
     write_json_string(body, label);
 }
 
@@ -282,6 +299,7 @@ fn usb_c_display_mode_kind(mode: isolapurr_usb_hub::display_ui::NormalUiPortMode
         isolapurr_usb_hub::display_ui::NormalUiPortMode::Dc => "dc",
         isolapurr_usb_hub::display_ui::NormalUiPortMode::ManualVoltageMv(_) => "dc",
         isolapurr_usb_hub::display_ui::NormalUiPortMode::Off => "off",
+        isolapurr_usb_hub::display_ui::NormalUiPortMode::Unknown => "unknown",
     }
 }
 
@@ -623,6 +641,8 @@ pub async fn try_request_identify(
         || !guard.identify_ui_ready
         || guard.ui_error_latched
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
     {
         return Err(ApiActionError::Busy);
     }
@@ -710,6 +730,8 @@ pub async fn try_set_power_config(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiActionError::Busy);
@@ -740,6 +762,8 @@ pub async fn try_set_power_runtime(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiActionError::Busy);
@@ -770,6 +794,8 @@ pub async fn try_reset_settings(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiActionError::Busy);
@@ -795,6 +821,8 @@ pub async fn try_set_action(
             && (guard.pending.usb_c_downstream_route.is_some()
                 || guard.pending.power_runtime.is_some()
                 || guard.pending.settings_reset.is_some()
+                || guard.pending.device_name.is_some()
+                || guard.device_name_inflight
                 || guard.pending.idle_bias.is_some()
                 || guard.idle_bias.run.state == ApiIdleBiasRunState::Running))
     {
@@ -833,6 +861,27 @@ pub async fn try_set_data_action(
         .map_err(|_| ApiPortDataActionError::Busy)
 }
 
+pub async fn try_set_device_name(
+    api_state: &'static ApiSharedMutex,
+    command: ApiDeviceNameCommand,
+) -> Result<(), ApiActionError> {
+    let mut guard = api_state.lock().await;
+    if guard.pending.device_name.is_some()
+        || guard.device_name_inflight
+        || guard.pending.settings_reset.is_some()
+        || guard.pending.power_config.is_some()
+        || guard.pending.power_runtime.is_some()
+        || guard.pending.usb_c_downstream_route.is_some()
+        || guard.pending.idle_bias.is_some()
+        || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
+    {
+        return Err(ApiActionError::Busy);
+    }
+    crate::reset_device_name_result();
+    guard.pending.device_name = Some(command);
+    Ok(())
+}
+
 fn can_set_data(port: ApiPortSnapshot, connected: bool) -> bool {
     !connected || port.state.power_enabled
 }
@@ -847,6 +896,8 @@ pub async fn try_set_usb_c_downstream_route(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiActionError::Busy);
@@ -882,6 +933,8 @@ pub async fn try_set_idle_bias(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiIdleBiasActionError::Busy);
@@ -911,6 +964,8 @@ pub async fn try_run_idle_bias(
         || guard.pending.power_runtime.is_some()
         || guard.pending.idle_bias.is_some()
         || guard.pending.settings_reset.is_some()
+        || guard.pending.device_name.is_some()
+        || guard.device_name_inflight
         || guard.idle_bias.run.state == ApiIdleBiasRunState::Running
     {
         return Err(ApiActionError::Busy);
@@ -946,7 +1001,7 @@ async fn write_preflight_response(
         );
     }
 
-    let _ = headers.push_str("Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\n");
+    let _ = headers.push_str("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n");
     let _ = core::write!(
         headers,
         "Access-Control-Allow-Headers: {}\r\n",

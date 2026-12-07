@@ -2,6 +2,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type {
   DeviceApiError,
   DeviceInfoResponse,
+  DeviceNameMutationResponse,
   IdentifyResponse,
   IdleBiasResponse,
   PdDiagnosticsResponse,
@@ -15,6 +16,7 @@ import type {
   WifiConfigResponse,
   WifiMutationResponse,
 } from "../domain/deviceApi";
+import type { DeviceNameCache } from "../domain/deviceName";
 import type { StoredDevice } from "../domain/devices";
 import type {
   PortId,
@@ -28,12 +30,14 @@ import type {
   RuntimeRpcMethod,
   RuntimeRpcResultMap,
 } from "./cross-tab-runtime";
+import { createDeviceNameActions } from "./device-runtime-name-actions";
 import {
   applyOptimisticPowerConfig,
   clearPowerLockResume,
   type DeviceRuntime,
   type DeviceTransport,
   getStablePowerLockOwner,
+  staleRuntimeMutationError,
 } from "./device-runtime-support";
 
 type UpdateRuntimeState = Dispatch<
@@ -74,13 +78,9 @@ type PushToast = (toast: {
 
 type CreateDeviceRuntimeActionsParams = {
   coordinator: CrossTabRuntimeCoordinator;
-  coordinationRole: "leader" | "follower" | "unsupported";
-  coordinationRoleRef: MutableRefObject<"leader" | "follower" | "unsupported">;
   currentTabId: string;
   deviceInfo: (deviceId: string) => Promise<Result<DeviceInfoResponse>>;
   devices: StoredDevice[];
-  isLeader: boolean;
-  isLeaderRef: MutableRefObject<boolean>;
   pushToast: PushToast;
   requestLeaderRpc: RequestLeaderRpc;
   refreshCanonicalPowerConfig: (
@@ -89,8 +89,14 @@ type CreateDeviceRuntimeActionsParams = {
     fallback?: PowerConfigResponse,
   ) => Promise<Result<PowerConfigResponse>>;
   refreshDevice: (deviceId: string) => Promise<void>;
+  invalidateDevicePoll?: (deviceId: string) => void;
   runDeviceCommand: RunDeviceCommand;
   runSharedMutation: RunSharedMutation;
+  updateDeviceNameCache?: (
+    deviceId: string,
+    cache: DeviceNameCache,
+    hostname?: string,
+  ) => Promise<void>;
   runtimeByIdRef: MutableRefObject<Record<string, DeviceRuntime>>;
   setRuntimeById: UpdateRuntimeState;
   syncIdleBiasSnapshot: (
@@ -171,27 +177,25 @@ export function applyConfirmedPortsSnapshot(
 }
 
 export function shouldRequestLeaderRpc(
-  isLeader: boolean,
-  coordinationRole: "leader" | "follower" | "unsupported",
+  hasCurrentLease: boolean,
+  hasActiveLeader: boolean,
 ): boolean {
-  return !isLeader && coordinationRole !== "unsupported";
+  return !hasCurrentLease && hasActiveLeader;
 }
 
 export function createDeviceRuntimeActions({
   coordinator,
-  coordinationRole,
-  coordinationRoleRef,
   currentTabId,
   deviceInfo,
   devices,
-  isLeader,
-  isLeaderRef,
   pushToast,
   requestLeaderRpc,
   refreshCanonicalPowerConfig,
   refreshDevice,
+  invalidateDevicePoll,
   runDeviceCommand,
   runSharedMutation,
+  updateDeviceNameCache,
   runtimeByIdRef,
   setRuntimeById,
   syncIdleBiasSnapshot,
@@ -200,12 +204,29 @@ export function createDeviceRuntimeActions({
   syncPowerConfigSnapshot,
 }: CreateDeviceRuntimeActionsParams) {
   const shouldRequestLeader = () =>
-    shouldRequestLeaderRpc(isLeaderRef.current, coordinationRoleRef.current);
+    shouldRequestLeaderRpc(
+      coordinator.hasCurrentLease(),
+      coordinator.hasActiveLeader(),
+    );
+
+  const { displayNameFor, setDeviceName, clearDeviceName } =
+    createDeviceNameActions({
+      coordinator,
+      devices,
+      runtimeByIdRef,
+      setRuntimeById,
+      requestLeaderRpc,
+      runDeviceCommand,
+      runSharedMutation,
+      refreshDevice,
+      invalidateDevicePoll,
+      updateDeviceNameCache,
+    });
 
   const wifiConfig = async (
     deviceId: string,
   ): Promise<Result<WifiConfigResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("wifiConfig", [deviceId]);
     }
     return runDeviceCommand<WifiConfigResponse>(deviceId, "wifi.get");
@@ -215,7 +236,7 @@ export function createDeviceRuntimeActions({
     deviceId: string,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<IdentifyResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("identify", [deviceId]);
     }
     if (!runtimeByIdRef.current[deviceId]?.identityVerified) {
@@ -241,7 +262,7 @@ export function createDeviceRuntimeActions({
     input: WifiConfigInput,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<WifiMutationResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("saveWifiConfig", [deviceId, input]);
     }
     return runSharedMutation({
@@ -268,7 +289,7 @@ export function createDeviceRuntimeActions({
     deviceId: string,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<WifiMutationResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("clearWifiConfig", [deviceId]);
     }
     return runSharedMutation({
@@ -296,7 +317,7 @@ export function createDeviceRuntimeActions({
     scope: SettingsResetScope,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<SettingsResetResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("resetSettings", [deviceId, scope]);
     }
     return runSharedMutation({
@@ -327,7 +348,7 @@ export function createDeviceRuntimeActions({
     deviceId: string,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<RebootResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("rebootDevice", [deviceId]);
     }
     return runSharedMutation({
@@ -346,7 +367,7 @@ export function createDeviceRuntimeActions({
   const powerConfig = async (
     deviceId: string,
   ): Promise<Result<PowerConfigResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("powerConfig", [deviceId]);
     }
     return refreshCanonicalPowerConfig(deviceId);
@@ -355,7 +376,7 @@ export function createDeviceRuntimeActions({
   const pdDiagnostics = async (
     deviceId: string,
   ): Promise<Result<PdDiagnosticsResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("pdDiagnostics", [deviceId]);
     }
     const res = await runDeviceCommand<PdDiagnosticsResponse>(
@@ -371,7 +392,7 @@ export function createDeviceRuntimeActions({
   const idleBias = async (
     deviceId: string,
   ): Promise<Result<IdleBiasResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("idleBias", [deviceId]);
     }
     const res = await runDeviceCommand<IdleBiasResponse>(
@@ -390,7 +411,7 @@ export function createDeviceRuntimeActions({
     owner: number,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<PowerConfigResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("savePowerConfig", [deviceId, input, owner]);
     }
     return runSharedMutation({
@@ -436,7 +457,7 @@ export function createDeviceRuntimeActions({
     owner: number,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<PowerConfigResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("restorePowerDefaults", [deviceId, owner]);
     }
     return runSharedMutation({
@@ -470,7 +491,7 @@ export function createDeviceRuntimeActions({
     acquire: boolean,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<PowerConfigResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("setPowerLock", [deviceId, owner, acquire]);
     }
     return runSharedMutation({
@@ -507,7 +528,7 @@ export function createDeviceRuntimeActions({
     owner: number,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<IdleBiasResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("setIdleBiasCorrection", [
         deviceId,
         correctionEnabled,
@@ -539,7 +560,7 @@ export function createDeviceRuntimeActions({
     owner: number,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<IdleBiasResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("runIdleBiasCalibration", [deviceId, owner]);
     }
     return runSharedMutation({
@@ -566,7 +587,7 @@ export function createDeviceRuntimeActions({
     owner: number,
     options?: SharedMutationInvocationOptions,
   ): Promise<Result<IdleBiasResponse>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("clearIdleBiasCalibration", [deviceId, owner]);
     }
     return runSharedMutation({
@@ -690,8 +711,7 @@ export function createDeviceRuntimeActions({
   ): Promise<Result<{ accepted: true }>> => {
     const result = await setPowerResult(deviceId, portId, enabled);
     const label = portId === "port_a" ? "USB-A" : "USB-C";
-    const deviceName =
-      devices.find((device) => device.id === deviceId)?.name ?? deviceId;
+    const deviceName = displayNameFor(deviceId);
     if (result.ok) {
       pushToast({
         message: `${deviceName}: ${label} power set`,
@@ -739,8 +759,7 @@ export function createDeviceRuntimeActions({
   ): Promise<Result<{ accepted: true }>> => {
     const result = await setDataResult(deviceId, portId, connected);
     const label = portId === "port_a" ? "USB-A" : "USB-C";
-    const deviceName =
-      devices.find((device) => device.id === deviceId)?.name ?? deviceId;
+    const deviceName = displayNameFor(deviceId);
     if (result.ok) {
       pushToast({
         message: `${deviceName}: ${label} data link ${connected ? "enabled" : "disabled"}`,
@@ -784,8 +803,7 @@ export function createDeviceRuntimeActions({
   const replug = async (deviceId: string, portId: PortId) => {
     const result = await replugResult(deviceId, portId);
     const label = portId === "port_a" ? "USB-A" : "USB-C";
-    const deviceName =
-      devices.find((device) => device.id === deviceId)?.name ?? deviceId;
+    const deviceName = displayNameFor(deviceId);
     if (result.ok) {
       pushToast({
         message: `${deviceName}: ${label} replug accepted`,
@@ -800,7 +818,7 @@ export function createDeviceRuntimeActions({
     deviceId: string,
     portId: PortId,
   ): Promise<Result<{ accepted: true }>> => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("replug", [deviceId, portId]);
     }
     return runSharedMutation({
@@ -827,8 +845,7 @@ export function createDeviceRuntimeActions({
     enabled: boolean,
   ): Promise<Result<PowerConfigResponse>> => {
     const label = action === "output" ? "Power" : "TPS discharge";
-    const deviceName =
-      devices.find((device) => device.id === deviceId)?.name ?? deviceId;
+    const deviceName = displayNameFor(deviceId);
     const result: Result<PowerConfigResponse> = shouldRequestLeader()
       ? await requestLeaderRpc("setPowerRuntime", [
           deviceId,
@@ -871,8 +888,7 @@ export function createDeviceRuntimeActions({
 
   const setRoute = async (deviceId: string, route: UsbCDownstreamRoute) => {
     const result = await setRouteResult(deviceId, route);
-    const deviceName =
-      devices.find((device) => device.id === deviceId)?.name ?? deviceId;
+    const deviceName = displayNameFor(deviceId);
     if (result.ok) {
       const label =
         result.value.usb_c_downstream_route === "mcu" ? "Upgrade" : "Normal";
@@ -895,7 +911,7 @@ export function createDeviceRuntimeActions({
       persisted: boolean;
     }>
   > => {
-    if (!isLeader && coordinationRole !== "unsupported") {
+    if (shouldRequestLeader()) {
       return requestLeaderRpc("setUsbCDownstreamRoute", [deviceId, route]);
     }
     return runSharedMutation({
@@ -916,15 +932,25 @@ export function createDeviceRuntimeActions({
       },
     });
   };
-
   const handleRuntimeRpcRequest = async (
     message: Extract<RuntimeChannelMessage, { type: "runtime-rpc-request" }>,
   ) => {
     const deviceId = String(message.args[0] ?? "");
+    if (message.kind === "mutation" && !coordinator.hasCurrentLease()) {
+      coordinator.postMessage({
+        type: "runtime-rpc-response",
+        originTabId: currentTabId,
+        targetTabId: message.originTabId,
+        requestId: message.requestId,
+        result: { ok: false, error: staleRuntimeMutationError() },
+      });
+      return;
+    }
     try {
       let result:
         | Result<{ ok: true }>
         | Result<DeviceInfoResponse>
+        | Result<DeviceNameMutationResponse>
         | Result<WifiConfigResponse>
         | Result<WifiMutationResponse>
         | Result<SettingsResetResponse>
@@ -967,6 +993,22 @@ export function createDeviceRuntimeActions({
           break;
         case "clearWifiConfig":
           result = await clearWifi(deviceId, {
+            requestId: message.requestId,
+            sourceTabId: message.originTabId,
+          });
+          break;
+        case "setDeviceName":
+          result = await setDeviceName(
+            deviceId,
+            String(message.args[1] ?? ""),
+            {
+              requestId: message.requestId,
+              sourceTabId: message.originTabId,
+            },
+          );
+          break;
+        case "clearDeviceName":
+          result = await clearDeviceName(deviceId, {
             requestId: message.requestId,
             sourceTabId: message.originTabId,
           });
@@ -1079,12 +1121,16 @@ export function createDeviceRuntimeActions({
           );
           break;
       }
+      const fencedResult =
+        message.kind === "mutation" && !coordinator.hasCurrentLease()
+          ? { ok: false as const, error: staleRuntimeMutationError() }
+          : result;
       coordinator.postMessage({
         type: "runtime-rpc-response",
         originTabId: currentTabId,
         targetTabId: message.originTabId,
         requestId: message.requestId,
-        result,
+        result: fencedResult,
       });
     } catch (err) {
       coordinator.postMessage({
@@ -1112,6 +1158,7 @@ export function createDeviceRuntimeActions({
   return {
     clearIdleBias,
     clearWifi,
+    clearDeviceName,
     deviceInfo,
     identify,
     handleRuntimeRpcRequest,
@@ -1126,6 +1173,7 @@ export function createDeviceRuntimeActions({
     savePowerConfig,
     saveWifiConfig,
     setData,
+    setDeviceName,
     setIdleBias,
     setLock,
     setPower,

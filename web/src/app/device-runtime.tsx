@@ -11,6 +11,7 @@ import type {
   PowerConfigResponse,
   Result,
 } from "../domain/deviceApi";
+import { deviceNameCacheFromInfo } from "../domain/deviceName";
 import {
   FLASH_TRANSPORT_LOCK_ALL,
   isLocalUsbSuppressedForFlashDevice,
@@ -19,6 +20,7 @@ import {
 import {
   nextJsonlRequestId,
   sendDevdLocalUsbJsonlRequest,
+  sendDevdLocalUsbJsonlRequestWithPortPath,
   sendLocalUsbJsonlRequest,
 } from "../domain/hardwareConsole";
 import {
@@ -34,62 +36,114 @@ import {
 } from "../domain/webSerialLinks";
 import { useToast } from "../ui/toast/ToastProvider";
 import {
+  type CrossTabRuntimeCoordinator,
+  type CrossTabRuntimeLeaseState,
   DEMO_RUNTIME_SCOPE,
   getSharedCrossTabRuntimeCoordinator,
+  isCurrentLeaderSnapshot,
   LIVE_RUNTIME_SCOPE,
   type RuntimeChannelMessage,
-  type RuntimeRpcMethod,
-  type RuntimeRpcResultMap,
-  runtimeRpcMethodKind,
 } from "./cross-tab-runtime";
 import { useDemoMode } from "./demo-mode";
 import { createDeviceRuntimeActions } from "./device-runtime-actions";
 import { createSharedMutationController } from "./device-runtime-command-state";
 import { DeviceRuntimeContext } from "./device-runtime-context";
+import {
+  createRuntimeRpcRequestId,
+  useObservedPowerLockSync,
+} from "./device-runtime-helpers";
 import { useDeviceRuntimePowerLock } from "./device-runtime-power-lock";
 import {
-  clearPowerLockResume,
+  createRequestLeaderRpc,
+  type PendingRuntimeRpc,
+  settlePendingRuntimeRpc,
+} from "./device-runtime-rpc";
+import {
+  markDeviceRuntimeChannel,
+  syncDeviceRuntimeIdleBias,
+  syncDeviceRuntimePdDiagnostics,
+  syncDeviceRuntimePowerConfig,
+} from "./device-runtime-snapshots";
+import {
+  type ActiveConnectionEndpoint,
   createEmptyChannels,
   type DeviceRuntime,
   type DeviceRuntimeContextValue,
   type DeviceTransport,
+  fenceRuntimeMutationResult,
   getStablePowerLockOwner,
   httpBaseUrlForDevice,
+  httpRequestBaseUrlForDevice,
   isDeviceInfoResponse,
+  isDevicePollCurrent,
   isLinkedTransportActive,
+  isRuntimeIdentityVerifiedForBinding,
   type JsonlEnvelope,
   jsonlTimeoutMsForMethod,
   localUsbErrorToDeviceApiError,
   localUsbPortPathForDevice,
-  markPowerLockHeld,
+  RUNTIME_MUTATION_METHODS,
+  type RuntimeIdentityBinding,
   recoverWifiClearLikeTimeout,
+  resetDeviceRuntimeConnectionState,
   resetLocalUsbRuntimeState,
   resetLocalUsbRuntimeStateForDevice,
   resolveActiveDeviceTransport,
   resolveLocalUsbTarget,
   resolveOrderedDeviceTransports,
-  runQueuedDeviceRequest,
-  shouldForgetWebSerialTransport,
+  resolvePolledActiveEndpoint,
+  runQueuedDeviceRequestWithAuthorization,
+  runtimeMutationDispatchError,
+  runtimeMutationIdentityError,
   shouldResetLocalUsbConnectionCache,
   shouldReuseLocalUsbAgentForDemoMode,
+  takeoverRecoveryError,
+  takePendingDevicePollBaseUrl,
   verifiedWifiHttpBaseUrl,
 } from "./device-runtime-support";
 import { requestHttpTransport } from "./device-runtime-transport";
 import { buildDeviceRuntimeContextValue } from "./device-runtime-value";
+import { createWebSerialEndpointRequester } from "./device-runtime-web-serial";
 import { useDevices } from "./devices-store";
 
 export { useDeviceRuntime } from "./device-runtime-context";
 export type {
+  ActiveConnectionEndpoint,
+  ConnectionPresentation,
   ConnectionState,
   DeviceTransport,
 } from "./device-runtime-support";
+
+type TransportDispatch<T> = {
+  result: Result<T>;
+  binding: object | string | null;
+  endpoint: ActiveConnectionEndpoint | null;
+};
+
 export function DeviceRuntimeProvider({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const { devices, rebindHttpBaseUrl } = useDevices();
   const { enabled: demoEnabled } = useDemoMode();
+  return (
+    <DeviceRuntimeScopeProvider
+      key={demoEnabled ? DEMO_RUNTIME_SCOPE : LIVE_RUNTIME_SCOPE}
+      demoEnabled={demoEnabled}
+    >
+      {children}
+    </DeviceRuntimeScopeProvider>
+  );
+}
+
+function DeviceRuntimeScopeProvider({
+  children,
+  demoEnabled,
+}: {
+  children: React.ReactNode;
+  demoEnabled: boolean;
+}) {
+  const { devices, rebindHttpBaseUrl, updateDeviceNameCache } = useDevices();
   const coordinator = useMemo(
     () =>
       getSharedCrossTabRuntimeCoordinator(
@@ -102,13 +156,39 @@ export function DeviceRuntimeProvider({
   const [runtimeById, setRuntimeById] = useState<Record<string, DeviceRuntime>>(
     {},
   );
+  const runtimeByIdRef = useRef(runtimeById);
+  const identityBindingByDevice = useRef<
+    Record<string, RuntimeIdentityBinding | undefined>
+  >({});
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+  const snapshotHydratedFor = useRef<CrossTabRuntimeCoordinator | null>(null);
   const [coordination, setCoordination] = useState(() =>
     coordinator.getLeaseState(),
   );
   const inflight = useRef<Set<string>>(new Set());
-  const runtimeByIdRef = useRef(runtimeById);
+  const pollGeneration = useRef<Record<string, number>>({});
+  const pendingPollBaseUrlByDevice = useRef<Record<string, string | undefined>>(
+    {},
+  );
+  const invalidateDevicePoll = useCallback((deviceId: string) => {
+    pollGeneration.current[deviceId] =
+      (pollGeneration.current[deviceId] ?? 0) + 1;
+  }, []);
+  const clearActiveEndpoint = useCallback((deviceId: string) => {
+    delete identityBindingByDevice.current[deviceId];
+    setRuntimeById((prev) => {
+      const current = prev[deviceId];
+      if (!current || current.activeEndpoint === null) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [deviceId]: { ...current, activeEndpoint: null },
+      };
+    });
+  }, []);
   const localUsbAgent = useRef<DesktopAgent | null>(null);
-  const lastDemoEnabled = useRef(demoEnabled);
   const localUsbPortByDevice = useRef<Record<string, string>>({});
   const localUsbRequestQueues = useRef<Record<string, Promise<void>>>({});
   const httpRequestQueues = useRef<Record<string, Promise<void>>>({});
@@ -116,16 +196,7 @@ export function DeviceRuntimeProvider({
   const preferredTransportByDevice = useRef<Record<string, DeviceTransport>>(
     {},
   );
-  const pendingRpc = useRef<
-    Record<
-      string,
-      {
-        resolve: (value: unknown) => void;
-        reject: (reason?: unknown) => void;
-        timeoutId: number;
-      }
-    >
-  >({});
+  const pendingRpc = useRef<Record<string, PendingRuntimeRpc>>({});
   const rpcRequestHandlerRef = useRef<
     | ((
         message: Extract<
@@ -138,27 +209,104 @@ export function DeviceRuntimeProvider({
   const wasLeaderRef = useRef(coordination.role !== "follower");
   const isLeader = coordination.role !== "follower";
   const isLeaderRef = useRef(isLeader);
-  const coordinationRoleRef = useRef(coordination.role);
   isLeaderRef.current = isLeader;
-  coordinationRoleRef.current = coordination.role;
+  const getMutationDispatchAuthorizationError = useCallback(
+    (method: string) =>
+      runtimeMutationDispatchError(method, coordinator.hasCurrentLease()),
+    [coordinator],
+  );
+  const getMutationDispatchIdentityError = useCallback(
+    (
+      deviceId: string,
+      method: string,
+      transport: DeviceTransport,
+      binding: object | string | null | undefined,
+    ) =>
+      runtimeMutationIdentityError(
+        method,
+        isRuntimeIdentityVerifiedForBinding(
+          runtimeByIdRef.current[deviceId],
+          transport,
+          identityBindingByDevice.current[deviceId],
+          binding,
+        ),
+      ),
+    [],
+  );
+  const getMutationDispatchError = useCallback(
+    (
+      deviceId: string,
+      method: string,
+      transport: DeviceTransport,
+      binding: object | string | null | undefined,
+    ) =>
+      getMutationDispatchAuthorizationError(method) ??
+      getMutationDispatchIdentityError(deviceId, method, transport, binding),
+    [getMutationDispatchAuthorizationError, getMutationDispatchIdentityError],
+  );
+  const requestWebSerialWithEndpoint = useMemo(
+    () =>
+      createWebSerialEndpointRequester({
+        getDispatchAuthorizationError: getMutationDispatchAuthorizationError,
+        getDispatchIdentityError: (deviceId, method, transport) => {
+          if (
+            RUNTIME_MUTATION_METHODS.has(method) &&
+            getWebSerialDeviceTransport(deviceId) !== transport
+          ) {
+            return runtimeMutationIdentityError(method, false);
+          }
+          return getMutationDispatchIdentityError(
+            deviceId,
+            method,
+            "web_serial",
+            transport,
+          );
+        },
+      }),
+    [getMutationDispatchAuthorizationError, getMutationDispatchIdentityError],
+  );
 
   useEffect(() => {
     runtimeByIdRef.current = runtimeById;
   }, [runtimeById]);
 
+  useEffect(
+    () => () => {
+      for (const device of devicesRef.current) {
+        forgetWebSerialDeviceTransport(device.id);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
+    const currentTabId = coordinator.getTabId();
     coordinator.start();
-    const cachedSnapshot = coordinator.readSnapshot();
-    if (cachedSnapshot) {
-      setNow(cachedSnapshot.now);
-      setRuntimeById(cachedSnapshot.runtimeById);
+    if (snapshotHydratedFor.current !== coordinator) {
+      snapshotHydratedFor.current = coordinator;
+      const cachedSnapshot = coordinator.readSnapshot();
+      if (
+        cachedSnapshot &&
+        isCurrentLeaderSnapshot(
+          cachedSnapshot.originTabId,
+          coordinator.getLeaseState(),
+        )
+      ) {
+        setNow(cachedSnapshot.now);
+        setRuntimeById(cachedSnapshot.runtimeById);
+      }
     }
     const unsubscribeLease = coordinator.subscribeLease(setCoordination);
     const unsubscribeMessages = coordinator.subscribeMessages((message) => {
       if (
         message.type === "runtime-snapshot" &&
-        message.originTabId !== coordination.currentTabId &&
-        !isLeader
+        message.originTabId !== currentTabId &&
+        !isLeaderRef.current &&
+        message.snapshot.originTabId === message.originTabId &&
+        isCurrentLeaderSnapshot(
+          message.originTabId,
+          coordinator.getLeaseState(),
+        )
       ) {
         setNow(message.snapshot.now);
         setRuntimeById(message.snapshot.runtimeById);
@@ -166,18 +314,17 @@ export function DeviceRuntimeProvider({
       }
       if (
         message.type === "runtime-rpc-response" &&
-        message.targetTabId === coordination.currentTabId
+        message.targetTabId === currentTabId
       ) {
-        const pending = pendingRpc.current[message.requestId];
-        if (!pending) {
-          return;
-        }
-        window.clearTimeout(pending.timeoutId);
-        delete pendingRpc.current[message.requestId];
-        pending.resolve(message.result);
+        settlePendingRuntimeRpc(
+          pendingRpc,
+          message.requestId,
+          message.result,
+          window.clearTimeout,
+        );
         return;
       }
-      if (message.type === "runtime-rpc-request" && isLeader) {
+      if (message.type === "runtime-rpc-request" && isLeaderRef.current) {
         void rpcRequestHandlerRef.current?.(message);
       }
     });
@@ -186,7 +333,7 @@ export function DeviceRuntimeProvider({
       unsubscribeLease();
       coordinator.stop();
     };
-  }, [coordinator, coordination.currentTabId, isLeader]);
+  }, [coordinator]);
 
   useEffect(() => {
     if (!isLeader) {
@@ -204,13 +351,17 @@ export function DeviceRuntimeProvider({
     if (wasLeaderRef.current && !isLeader) {
       localUsbAgent.current = null;
       localUsbPortByDevice.current = {};
+      identityBindingByDevice.current = {};
       for (const device of devices) {
+        invalidateDevicePoll(device.id);
+        delete pendingPollBaseUrlByDevice.current[device.id];
+        delete preferredTransportByDevice.current[device.id];
         forgetWebSerialDeviceTransport(device.id);
       }
-      setRuntimeById((prev) => resetLocalUsbRuntimeState(prev));
+      setRuntimeById((prev) => resetDeviceRuntimeConnectionState(prev));
     }
     wasLeaderRef.current = isLeader;
-  }, [devices, isLeader]);
+  }, [devices, invalidateDevicePoll, isLeader]);
 
   useEffect(() => {
     setRuntimeById((prev) => {
@@ -219,7 +370,9 @@ export function DeviceRuntimeProvider({
       for (const id of Object.keys(next)) {
         if (!alive.has(id)) {
           delete next[id];
+          delete identityBindingByDevice.current[id];
           delete localUsbPortByDevice.current[id];
+          delete pendingPollBaseUrlByDevice.current[id];
           delete localUsbRequestQueues.current[id];
           delete httpRequestQueues.current[id];
           delete deviceMutationQueues.current[id];
@@ -232,6 +385,7 @@ export function DeviceRuntimeProvider({
             lastOkAt: null,
             lastError: null,
             transport: null,
+            activeEndpoint: null,
             identityVerified: false,
             channels: createEmptyChannels(),
             hub: null,
@@ -248,102 +402,46 @@ export function DeviceRuntimeProvider({
       return next;
     });
   }, [devices]);
-  const createRpcRequestId = useCallback(() => {
-    if (
-      typeof crypto !== "undefined" &&
-      typeof crypto.randomUUID === "function"
-    ) {
-      return crypto.randomUUID();
-    }
-    return `rpc-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  }, []);
+  const createRpcRequestId = createRuntimeRpcRequestId;
 
-  const runtimeRpcTimeoutMs = useCallback(
-    (method: RuntimeRpcMethod): number => {
-      if (method === "runIdleBiasCalibration") {
-        return 190_000;
-      }
-      if (
-        method === "savePowerConfig" ||
-        method === "restorePowerDefaults" ||
-        method === "setPowerLock" ||
-        method === "setPowerRuntime" ||
-        method === "setIdleBiasCorrection" ||
-        method === "clearIdleBiasCalibration" ||
-        method === "saveWifiConfig" ||
-        method === "clearWifiConfig" ||
-        method === "resetSettings" ||
-        method === "rebootDevice" ||
-        method === "setPower" ||
-        method === "setData" ||
-        method === "replug" ||
-        method === "setUsbCDownstreamRoute"
-      ) {
-        return 25_000;
-      }
-      return 8_000;
-    },
-    [],
+  const requestLeaderRpc = useMemo(
+    () =>
+      createRequestLeaderRpc({
+        coordinator,
+        currentTabId: coordination.currentTabId,
+        createRpcRequestId,
+        pendingRpc,
+      }),
+    [coordinator, coordination.currentTabId, createRpcRequestId],
   );
-  const requestLeaderRpc = useCallback(
-    async <TMethod extends RuntimeRpcMethod>(
-      method: TMethod,
-      args: unknown[],
-    ): Promise<RuntimeRpcResultMap[TMethod]> => {
-      const requestId = createRpcRequestId();
-      return new Promise<RuntimeRpcResultMap[TMethod]>((resolve, reject) => {
-        const timeoutId = window.setTimeout(() => {
-          delete pendingRpc.current[requestId];
-          reject(new Error(`Cross-tab runtime request timed out: ${method}`));
-        }, runtimeRpcTimeoutMs(method));
-        pendingRpc.current[requestId] = {
-          resolve: (value) => resolve(value as RuntimeRpcResultMap[TMethod]),
-          reject,
-          timeoutId,
-        };
-        coordinator.postMessage({
-          type: "runtime-rpc-request",
-          originTabId: coordination.currentTabId,
-          requestId,
-          kind: runtimeRpcMethodKind(method),
-          method,
-          args,
-        });
-      });
-    },
-    [
-      coordinator,
-      coordination.currentTabId,
-      createRpcRequestId,
-      runtimeRpcTimeoutMs,
-    ],
-  );
-  const requestControlTakeover = useCallback(() => {
-    coordinator.requestTakeover();
-  }, [coordinator]);
+  const requestControlTakeover =
+    useCallback(async (): Promise<CrossTabRuntimeLeaseState> => {
+      await coordinator.requestTakeover();
+      return coordinator.getLeaseState();
+    }, [coordinator]);
   const { runSharedMutation } = createSharedMutationController({
+    canInvokeMutation: () => {
+      if (coordinator.hasCurrentLease()) {
+        return null;
+      }
+      return takeoverRecoveryError(
+        "This browser tab no longer controls the device. Take over control and retry.",
+      );
+    },
     currentTabId: coordination.currentTabId,
     createRpcRequestId,
     deviceMutationQueues,
+    tryAcquireMutationFence: (deviceId, requestId) =>
+      coordinator.tryAcquireMutationFence(deviceId, requestId),
+    releaseMutationFence: (deviceId, requestId) =>
+      coordinator.releaseMutationFence(deviceId, requestId),
+    renewMutationFence: (deviceId, requestId) =>
+      coordinator.renewMutationFence(deviceId, requestId),
+    runMutationWithFence: (deviceId, requestId, invoke) =>
+      coordinator.runMutationWithFence(deviceId, requestId, invoke),
     setRuntimeById,
   });
-  const syncObservedPowerLock = useCallback(
-    (
-      deviceId: string,
-      lock: PowerConfigResponse["lock"] | null | undefined,
-      owner = getStablePowerLockOwner(deviceId),
-    ) => {
-      if (!lock) {
-        return;
-      }
-      if (lock.owner === owner) {
-        markPowerLockHeld(deviceId);
-        return;
-      }
-      clearPowerLockResume(deviceId);
-    },
-    [],
-  );
+  const syncObservedPowerLock = useObservedPowerLockSync();
   const getLocalUsbAgent =
     useCallback(async (): Promise<DesktopAgent | null> => {
       if (
@@ -358,33 +456,24 @@ export function DeviceRuntimeProvider({
       localUsbAgent.current = agent;
       return agent;
     }, [demoEnabled]);
-  useEffect(() => {
-    if (lastDemoEnabled.current === demoEnabled) {
-      return;
-    }
-    lastDemoEnabled.current = demoEnabled;
-    localUsbAgent.current = null;
-    localUsbPortByDevice.current = {};
-    for (const [deviceId, transport] of Object.entries(
-      preferredTransportByDevice.current,
-    )) {
-      if (transport === "local_usb") {
-        delete preferredTransportByDevice.current[deviceId];
-      }
-    }
-    setRuntimeById((prev) => resetLocalUsbRuntimeState(prev));
-  }, [demoEnabled]);
   const requestLocalUsb = useCallback(
     async <T,>(
       deviceId: string,
       method: string,
       params?: Record<string, unknown>,
-    ): Promise<Result<T>> => {
+    ): Promise<TransportDispatch<T>> => {
       const agent = await getLocalUsbAgent();
       if (!agent) {
         return {
-          ok: false,
-          error: { kind: "offline", message: "Local USB service unavailable" },
+          result: {
+            ok: false,
+            error: {
+              kind: "offline",
+              message: "Local USB service unavailable",
+            },
+          },
+          binding: null,
+          endpoint: null,
         };
       }
       const target = resolveLocalUsbTarget({
@@ -398,16 +487,73 @@ export function DeviceRuntimeProvider({
       }
       if (!target) {
         return {
-          ok: false,
-          error: { kind: "offline", message: "Local USB device not found" },
+          result: {
+            ok: false,
+            error: {
+              kind: "offline",
+              message: "Local USB device not found",
+            },
+          },
+          binding: null,
+          endpoint: null,
         };
       }
+      const getLocalUsbDispatchError = (portPath?: string | null) => {
+        const authorizationError =
+          getMutationDispatchAuthorizationError(method);
+        if (authorizationError || !RUNTIME_MUTATION_METHODS.has(method)) {
+          return authorizationError;
+        }
+        const currentTarget = resolveLocalUsbTarget({
+          deviceId,
+          devices: devicesRef.current,
+          cachedPortPath: localUsbPortByDevice.current[deviceId],
+          linkedPortPath: getLocalUsbDeviceLink(deviceId),
+        });
+        const sameTarget =
+          currentTarget?.kind === target.kind &&
+          (target.kind === "port_path"
+            ? currentTarget.kind === "port_path" &&
+              currentTarget.portPath === target.portPath
+            : currentTarget.kind === "devd_device" &&
+              currentTarget.deviceId === target.deviceId);
+        if (
+          !sameTarget ||
+          (target.kind === "port_path" &&
+            portPath !== undefined &&
+            portPath !== target.portPath)
+        ) {
+          return runtimeMutationIdentityError(method, false);
+        }
+        const binding =
+          portPath === undefined
+            ? identityBindingByDevice.current[deviceId]?.binding
+            : portPath
+              ? `port:${portPath}`
+              : null;
+        return getMutationDispatchIdentityError(
+          deviceId,
+          method,
+          "local_usb",
+          binding,
+        );
+      };
       const timeoutMs = jsonlTimeoutMsForMethod(method, params);
-      return runQueuedDeviceRequest(
+      const queued = await runQueuedDeviceRequestWithAuthorization(
         localUsbRequestQueues.current,
         deviceId,
-        async () => {
+        () =>
+          getLocalUsbDispatchError(
+            target.kind === "port_path" ? target.portPath : undefined,
+          ),
+        async (): Promise<Result<TransportDispatch<T>>> => {
           let caughtError: unknown = null;
+          let portPath = target.kind === "port_path" ? target.portPath : null;
+          let binding: string | null = portPath
+            ? `port:${portPath}`
+            : target.kind === "devd_device"
+              ? `devd:${target.deviceId}`
+              : null;
           try {
             const request = {
               id: nextJsonlRequestId(),
@@ -415,30 +561,53 @@ export function DeviceRuntimeProvider({
               params,
               timeoutMs,
             };
-            const response =
-              target.kind === "devd_device"
-                ? await sendDevdLocalUsbJsonlRequest(
-                    agent,
-                    target.deviceId,
-                    request,
-                  )
-                : await sendLocalUsbJsonlRequest(
-                    agent,
-                    target.portPath,
-                    request,
-                  );
+            let response: unknown;
+            if (target.kind === "devd_device") {
+              const dispatched = await sendDevdLocalUsbJsonlRequestWithPortPath(
+                agent,
+                target.deviceId,
+                request,
+                getLocalUsbDispatchError,
+              );
+              response = dispatched.response;
+              portPath = dispatched.portPath;
+              binding = portPath ? `port:${portPath}` : binding;
+            } else {
+              response = await sendLocalUsbJsonlRequest(
+                agent,
+                target.portPath,
+                request,
+                getLocalUsbDispatchError,
+              );
+            }
             const envelope = response as JsonlEnvelope<T>;
             if (envelope?.ok && envelope.result !== undefined) {
-              return { ok: true, value: envelope.result };
+              const result = { ok: true, value: envelope.result } as const;
+              return {
+                ok: true,
+                value: {
+                  result,
+                  binding,
+                  endpoint: portPath ? { kind: "local_usb", portPath } : null,
+                },
+              };
             }
             return {
-              ok: false,
-              error: {
-                kind: "api_error",
-                status: 500,
-                code: envelope?.error?.code ?? "local_usb_error",
-                message: envelope?.error?.message ?? "Local USB request failed",
-                retryable: envelope?.error?.retryable ?? false,
+              ok: true,
+              value: {
+                result: {
+                  ok: false,
+                  error: {
+                    kind: "api_error",
+                    status: 500,
+                    code: envelope?.error?.code ?? "local_usb_error",
+                    message:
+                      envelope?.error?.message ?? "Local USB request failed",
+                    retryable: envelope?.error?.retryable ?? false,
+                  },
+                },
+                binding,
+                endpoint: null,
               },
             };
           } catch (err) {
@@ -451,89 +620,103 @@ export function DeviceRuntimeProvider({
                     agent,
                     target.deviceId,
                     request,
+                    getLocalUsbDispatchError,
                   )
                 : await sendLocalUsbJsonlRequest(
                     agent,
                     target.portPath,
                     request,
+                    getLocalUsbDispatchError,
                   ),
             method,
             params,
           );
           if (recovered) {
-            return recovered;
+            return {
+              ok: true,
+              value: {
+                result: recovered,
+                binding,
+                endpoint:
+                  recovered.ok && portPath
+                    ? { kind: "local_usb", portPath }
+                    : null,
+              },
+            };
           }
           if (shouldResetLocalUsbConnectionCache(caughtError)) {
             localUsbAgent.current = null;
             delete localUsbPortByDevice.current[deviceId];
+            if (runtimeByIdRef.current[deviceId]?.transport === "local_usb") {
+              invalidateDevicePoll(deviceId);
+              clearActiveEndpoint(deviceId);
+            }
           }
           return {
-            ok: false,
-            error: localUsbErrorToDeviceApiError(caughtError),
+            ok: true,
+            value: {
+              result: {
+                ok: false,
+                error: localUsbErrorToDeviceApiError(caughtError),
+              },
+              binding,
+              endpoint: null,
+            },
           };
         },
       );
+      return queued.ok
+        ? queued.value
+        : { result: queued, binding: null, endpoint: null };
     },
-    [devices, getLocalUsbAgent],
+    [
+      clearActiveEndpoint,
+      devices,
+      getLocalUsbAgent,
+      getMutationDispatchAuthorizationError,
+      getMutationDispatchIdentityError,
+      invalidateDevicePoll,
+    ],
   );
-  const requestWebSerial = useCallback(
+
+  const requestTransportWithEndpoint = useCallback(
     async <T,>(
       deviceId: string,
+      baseUrl: string,
+      transport: DeviceTransport,
       method: string,
       params?: Record<string, unknown>,
-    ): Promise<Result<T>> => {
-      const transport = getWebSerialDeviceTransport(deviceId);
-      if (!transport) {
-        return {
-          ok: false,
-          error: { kind: "offline", message: "Web Serial not connected" },
-        };
-      }
-      try {
-        const timeoutMs = jsonlTimeoutMsForMethod(method, params);
-        const response = await transport.request({
-          id: nextJsonlRequestId(),
-          method,
-          params,
-          timeoutMs,
-        });
-        const envelope = response as JsonlEnvelope<T>;
-        if (envelope?.ok && envelope.result !== undefined) {
-          return { ok: true, value: envelope.result };
-        }
-        return {
-          ok: false,
-          error: {
-            kind: "api_error",
-            status: 500,
-            code: envelope?.error?.code ?? "web_serial_error",
-            message: envelope?.error?.message ?? "Web Serial request failed",
-            retryable: envelope?.error?.retryable ?? false,
+    ): Promise<TransportDispatch<T>> => {
+      if (transport === "http") {
+        const result = await runQueuedDeviceRequestWithAuthorization(
+          httpRequestQueues.current,
+          deviceId,
+          () => {
+            const currentDevice = devicesRef.current.find(
+              (device) => device.id === deviceId,
+            );
+            if (RUNTIME_MUTATION_METHODS.has(method) && !currentDevice) {
+              return runtimeMutationIdentityError(method, false);
+            }
+            return getMutationDispatchError(deviceId, method, "http", baseUrl);
           },
-        };
-      } catch (err) {
-        const recovered = await recoverWifiClearLikeTimeout<T>(
-          async (request) => transport.request(request),
-          method,
-          params,
+          () => requestHttpTransport<T>(baseUrl, method, params),
         );
-        if (recovered) {
-          return recovered;
-        }
-        if (shouldForgetWebSerialTransport(err)) {
-          forgetWebSerialDeviceTransport(deviceId);
-        }
         return {
-          ok: false,
-          error: {
-            kind: "offline",
-            message:
-              err instanceof Error ? err.message : "Web Serial request failed",
-          },
+          result,
+          binding: baseUrl,
+          endpoint:
+            result.ok && baseUrl.trim()
+              ? { kind: "http", url: baseUrl.trim() }
+              : null,
         };
       }
+      if (transport === "web_serial") {
+        return requestWebSerialWithEndpoint<T>(deviceId, method, params);
+      }
+      return requestLocalUsb<T>(deviceId, method, params);
     },
-    [],
+    [getMutationDispatchError, requestLocalUsb, requestWebSerialWithEndpoint],
   );
 
   const requestTransport = useCallback(
@@ -543,100 +726,47 @@ export function DeviceRuntimeProvider({
       transport: DeviceTransport,
       method: string,
       params?: Record<string, unknown>,
-    ): Promise<Result<T>> => {
-      if (transport === "http") {
-        return runQueuedDeviceRequest(httpRequestQueues.current, deviceId, () =>
-          requestHttpTransport<T>(baseUrl, method, params),
-        );
-      }
-      if (transport === "web_serial") {
-        return requestWebSerial<T>(deviceId, method, params);
-      }
-      return requestLocalUsb<T>(deviceId, method, params);
-    },
-    [requestLocalUsb, requestWebSerial],
+    ): Promise<Result<T>> =>
+      (
+        await requestTransportWithEndpoint<T>(
+          deviceId,
+          baseUrl,
+          transport,
+          method,
+          params,
+        )
+      ).result,
+    [requestTransportWithEndpoint],
   );
 
   const markChannelResult = useCallback(
     (deviceId: string, transport: DeviceTransport, res: Result<unknown>) => {
-      setRuntimeById((prev) => {
-        const current = prev[deviceId];
-        if (!current) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [deviceId]: {
-            ...current,
-            channels: {
-              ...current.channels,
-              [transport]: {
-                lastOkAt: res.ok
-                  ? Date.now()
-                  : current.channels[transport].lastOkAt,
-                lastError: res.ok ? null : res.error,
-              },
-            },
-          },
-        };
-      });
+      markDeviceRuntimeChannel(setRuntimeById, deviceId, transport, res);
     },
     [],
   );
 
   const syncPowerConfigSnapshot = useCallback(
     (deviceId: string, nextConfig: PowerConfigResponse) => {
-      setRuntimeById((prev) => {
-        const current = prev[deviceId];
-        if (!current) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [deviceId]: {
-            ...current,
-            powerConfig: nextConfig,
-          },
-        };
-      });
+      syncDeviceRuntimePowerConfig(setRuntimeById, deviceId, nextConfig);
     },
     [],
   );
 
   const syncIdleBiasSnapshot = useCallback(
     (deviceId: string, nextIdleBias: IdleBiasResponse) => {
-      setRuntimeById((prev) => {
-        const current = prev[deviceId];
-        if (!current) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [deviceId]: {
-            ...current,
-            idleBias: nextIdleBias,
-          },
-        };
-      });
+      syncDeviceRuntimeIdleBias(setRuntimeById, deviceId, nextIdleBias);
     },
     [],
   );
 
   const syncPdDiagnosticsSnapshot = useCallback(
     (deviceId: string, nextPdDiagnostics: PdDiagnosticsResponse) => {
-      setRuntimeById((prev) => {
-        const current = prev[deviceId];
-        if (!current) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [deviceId]: {
-            ...current,
-            pdDiagnostics: nextPdDiagnostics,
-          },
-        };
-      });
+      syncDeviceRuntimePdDiagnostics(
+        setRuntimeById,
+        deviceId,
+        nextPdDiagnostics,
+      );
     },
     [],
   );
@@ -657,49 +787,93 @@ export function DeviceRuntimeProvider({
     [devices, runtimeById],
   );
 
+  const pollDeviceRef = useRef<
+    (
+      deviceId: string,
+      baseUrl: string,
+      queueIfInFlight?: boolean,
+    ) => Promise<void>
+  >(() => Promise.resolve());
   const pollDevice = useCallback(
-    async (deviceId: string, baseUrl: string) => {
+    async (deviceId: string, baseUrl: string, queueIfInFlight = false) => {
       if (inflight.current.has(deviceId)) {
+        if (queueIfInFlight) {
+          pendingPollBaseUrlByDevice.current[deviceId] = baseUrl;
+        }
         return;
       }
+      const generation = pollGeneration.current[deviceId] ?? 0;
+      const isCurrentPoll = () =>
+        isDevicePollCurrent(
+          isLeaderRef.current && coordinator.hasCurrentLease(),
+          generation,
+          pollGeneration.current[deviceId] ?? 0,
+        );
       inflight.current.add(deviceId);
       try {
         let res: Result<PortsResponse> | null = null;
         let transport: DeviceTransport | null = null;
         let identityVerified = false;
+        let infoSnapshot: DeviceInfoResponse | undefined;
+        let endpointSnapshot: ActiveConnectionEndpoint | null = null;
+        let identityBindingSnapshot: RuntimeIdentityBinding | null = null;
         for (const candidate of orderedTransports(deviceId)) {
-          const candidateBaseUrl =
-            candidate === "http"
-              ? httpBaseUrlForDevice(
-                  devices.find((device) => device.id === deviceId) ?? {
-                    id: deviceId,
-                    name: deviceId,
-                    baseUrl,
-                  },
-                )
-              : baseUrl;
-          const candidateRes = await requestTransport<PortsResponse>(
-            deviceId,
-            candidateBaseUrl,
-            candidate,
-            "ports.get",
-          );
+          const portsDispatch =
+            await requestTransportWithEndpoint<PortsResponse>(
+              deviceId,
+              baseUrl,
+              candidate,
+              "ports.get",
+            );
+          if (!isCurrentPoll()) {
+            return;
+          }
+          const candidateRes = portsDispatch.result;
           markChannelResult(deviceId, candidate, candidateRes);
           if (candidateRes.ok) {
             res = candidateRes;
             transport = candidate;
             preferredTransportByDevice.current[deviceId] = candidate;
-            const infoRes = await requestTransport<DeviceInfoResponse>(
-              deviceId,
-              candidateBaseUrl,
-              candidate,
-              "info",
-            );
+            const infoDispatch =
+              await requestTransportWithEndpoint<DeviceInfoResponse>(
+                deviceId,
+                baseUrl,
+                candidate,
+                "info",
+              );
+            if (!isCurrentPoll()) {
+              return;
+            }
+            const infoRes = infoDispatch.result;
             identityVerified =
               infoRes.ok &&
               isDeviceInfoResponse(infoRes.value) &&
               infoRes.value.device.device_id?.trim().toLowerCase() ===
                 deviceId.trim().toLowerCase();
+            if (
+              identityVerified &&
+              infoRes.ok &&
+              isDeviceInfoResponse(infoRes.value)
+            ) {
+              infoSnapshot = infoRes.value;
+            }
+            endpointSnapshot = resolvePolledActiveEndpoint({
+              currentGeneration:
+                (pollGeneration.current[deviceId] ?? 0) === generation,
+              identityVerified,
+              transportLocked: isLocalUsbSuppressedForFlashDevice(deviceId),
+              portsBinding: portsDispatch.binding,
+              infoBinding: infoDispatch.binding,
+              portsEndpoint: portsDispatch.endpoint,
+              infoEndpoint: infoDispatch.endpoint,
+            });
+            if (endpointSnapshot && portsDispatch.binding !== null) {
+              identityBindingSnapshot = {
+                transport: candidate,
+                binding: portsDispatch.binding,
+                endpoint: endpointSnapshot,
+              };
+            }
             break;
           }
           res = candidateRes;
@@ -707,7 +881,26 @@ export function DeviceRuntimeProvider({
         if (!res) {
           return;
         }
+        if (!isCurrentPoll()) {
+          return;
+        }
+        const parsedRuntimePorts = res.ok
+          ? runtimePortsFromResponse(res.value)
+          : null;
+        if (
+          res.ok &&
+          parsedRuntimePorts &&
+          identityBindingSnapshot &&
+          !isLocalUsbSuppressedForFlashDevice(deviceId)
+        ) {
+          identityBindingByDevice.current[deviceId] = identityBindingSnapshot;
+        } else {
+          delete identityBindingByDevice.current[deviceId];
+        }
         setRuntimeById((prev) => {
+          if (!isCurrentPoll()) {
+            return prev;
+          }
           const current = prev[deviceId];
           if (!current) {
             return prev;
@@ -720,7 +913,7 @@ export function DeviceRuntimeProvider({
                     res.value.hub.capabilities ?? res.value.capabilities,
                 }
               : null;
-            const ports = runtimePortsFromResponse(res.value);
+            const ports = parsedRuntimePorts;
             if (!ports) {
               return {
                 ...prev,
@@ -731,6 +924,7 @@ export function DeviceRuntimeProvider({
                     message:
                       "missing port_a or port_c in /api/v1/ports response",
                   },
+                  activeEndpoint: null,
                 },
               };
             }
@@ -742,6 +936,10 @@ export function DeviceRuntimeProvider({
                 lastError: null,
                 transport,
                 identityVerified,
+                activeEndpoint: isLocalUsbSuppressedForFlashDevice(deviceId)
+                  ? null
+                  : endpointSnapshot,
+                deviceInfo: infoSnapshot ?? current.deviceInfo,
                 hub,
                 ports,
               },
@@ -777,17 +975,43 @@ export function DeviceRuntimeProvider({
               ...current,
               lastError: res.error,
               transport: activeTransport,
+              activeEndpoint: null,
             },
           };
         });
+        if (infoSnapshot && identityVerified) {
+          const cache = deviceNameCacheFromInfo(infoSnapshot);
+          if (cache.state !== "unknown") {
+            void updateDeviceNameCache(
+              deviceId,
+              cache,
+              infoSnapshot.device.hostname,
+            );
+          }
+        }
       } finally {
         inflight.current.delete(deviceId);
+        const retryBaseUrl = takePendingDevicePollBaseUrl(
+          pendingPollBaseUrlByDevice.current,
+          deviceId,
+          (pollGeneration.current[deviceId] ?? 0) !== generation
+            ? baseUrl
+            : null,
+        );
+        if (isLeaderRef.current && retryBaseUrl) {
+          void pollDeviceRef.current(deviceId, retryBaseUrl);
+        }
       }
     },
-    [devices, markChannelResult, orderedTransports, requestTransport],
+    [
+      devices,
+      coordinator,
+      markChannelResult,
+      orderedTransports,
+      requestTransportWithEndpoint,
+      updateDeviceNameCache,
+    ],
   );
-  const pollDeviceRef = useRef(pollDevice);
-
   useEffect(() => {
     pollDeviceRef.current = pollDevice;
   }, [pollDevice]);
@@ -797,6 +1021,8 @@ export function DeviceRuntimeProvider({
       return () => {};
     }
     return subscribeLocalUsbDeviceLinks((link) => {
+      invalidateDevicePoll(link.deviceId);
+      clearActiveEndpoint(link.deviceId);
       localUsbPortByDevice.current[link.deviceId] = link.portPath;
       preferredTransportByDevice.current[link.deviceId] = "local_usb";
       const device = devices.find((d) => d.id === link.deviceId);
@@ -804,20 +1030,40 @@ export function DeviceRuntimeProvider({
         void pollDevice(link.deviceId, httpBaseUrlForDevice(device));
       }
     });
-  }, [devices, isLeader, pollDevice]);
+  }, [
+    clearActiveEndpoint,
+    devices,
+    invalidateDevicePoll,
+    isLeader,
+    pollDevice,
+  ]);
 
   useEffect(() => {
     if (!isLeader) {
       return () => {};
     }
     return subscribeWebSerialDeviceLinks((link) => {
-      preferredTransportByDevice.current[link.deviceId] = "web_serial";
+      invalidateDevicePoll(link.deviceId);
+      clearActiveEndpoint(link.deviceId);
+      if (link.transport) {
+        preferredTransportByDevice.current[link.deviceId] = "web_serial";
+      } else if (
+        preferredTransportByDevice.current[link.deviceId] === "web_serial"
+      ) {
+        delete preferredTransportByDevice.current[link.deviceId];
+      }
       const device = devices.find((d) => d.id === link.deviceId);
       if (device) {
         void pollDevice(link.deviceId, httpBaseUrlForDevice(device));
       }
     });
-  }, [devices, isLeader, pollDevice]);
+  }, [
+    clearActiveEndpoint,
+    devices,
+    invalidateDevicePoll,
+    isLeader,
+    pollDevice,
+  ]);
 
   useEffect(() => {
     if (!isLeader) {
@@ -825,12 +1071,24 @@ export function DeviceRuntimeProvider({
     }
     return subscribeFlashTransportLocks((lock) => {
       if (lock.deviceId === FLASH_TRANSPORT_LOCK_ALL) {
-        setRuntimeById((prev) => resetLocalUsbRuntimeState(prev));
+        identityBindingByDevice.current = {};
+        setRuntimeById((prev) => {
+          const next = { ...prev };
+          for (const [deviceId, current] of Object.entries(prev)) {
+            if (current.activeEndpoint) {
+              next[deviceId] = { ...current, activeEndpoint: null };
+            }
+          }
+          return resetLocalUsbRuntimeState(next);
+        });
         for (const device of devices) {
+          invalidateDevicePoll(device.id);
           void pollDevice(device.id, httpBaseUrlForDevice(device));
         }
         return;
       }
+      invalidateDevicePoll(lock.deviceId);
+      clearActiveEndpoint(lock.deviceId);
       delete localUsbPortByDevice.current[lock.deviceId];
       if (lock.transport === "web_serial") {
         preferredTransportByDevice.current[lock.deviceId] = "web_serial";
@@ -849,7 +1107,13 @@ export function DeviceRuntimeProvider({
         void pollDevice(lock.deviceId, httpBaseUrlForDevice(device));
       }
     });
-  }, [devices, isLeader, pollDevice]);
+  }, [
+    clearActiveEndpoint,
+    devices,
+    invalidateDevicePoll,
+    isLeader,
+    pollDevice,
+  ]);
 
   useEffect(() => {
     if (!isLeader) {
@@ -861,12 +1125,24 @@ export function DeviceRuntimeProvider({
         value: { baseUrl: link.baseUrl },
       });
       const currentTransport = runtimeById[link.deviceId]?.transport;
+      if (currentTransport && currentTransport !== "http") {
+        return;
+      }
+      invalidateDevicePoll(link.deviceId);
+      clearActiveEndpoint(link.deviceId);
       if (!currentTransport) {
         preferredTransportByDevice.current[link.deviceId] = "http";
       }
-      void pollDevice(link.deviceId, link.baseUrl);
+      void pollDevice(link.deviceId, link.baseUrl, true);
     });
-  }, [isLeader, markChannelResult, pollDevice, runtimeById]);
+  }, [
+    clearActiveEndpoint,
+    invalidateDevicePoll,
+    isLeader,
+    markChannelResult,
+    pollDevice,
+    runtimeById,
+  ]);
 
   useEffect(() => {
     if (!isLeader) {
@@ -881,7 +1157,10 @@ export function DeviceRuntimeProvider({
       }
       await Promise.all(
         devices.map((d) =>
-          pollDeviceRef.current(d.id, httpBaseUrlForDevice(d)),
+          pollDeviceRef.current(
+            d.id,
+            httpRequestBaseUrlForDevice(d, runtimeByIdRef.current[d.id]),
+          ),
         ),
       );
     };
@@ -896,7 +1175,7 @@ export function DeviceRuntimeProvider({
 
   const refreshDevice = useCallback(
     async (deviceId: string) => {
-      if (!isLeader && coordination.role !== "unsupported") {
+      if (coordinator.hasActiveLeader()) {
         await requestLeaderRpc("refreshDevice", [deviceId]);
         return;
       }
@@ -904,14 +1183,17 @@ export function DeviceRuntimeProvider({
       if (!device) {
         return;
       }
-      await pollDevice(deviceId, httpBaseUrlForDevice(device));
+      await pollDevice(
+        deviceId,
+        httpRequestBaseUrlForDevice(device, runtimeById[deviceId]),
+      );
     },
-    [coordination.role, devices, isLeader, pollDevice, requestLeaderRpc],
+    [coordinator, devices, pollDevice, requestLeaderRpc, runtimeById],
   );
 
   const deviceInfo = useCallback(
     async (deviceId: string): Promise<Result<DeviceInfoResponse>> => {
-      if (!isLeader && coordination.role !== "unsupported") {
+      if (coordinator.hasActiveLeader()) {
         return requestLeaderRpc("deviceInfo", [deviceId]);
       }
       const device = devices.find((d) => d.id === deviceId);
@@ -936,7 +1218,7 @@ export function DeviceRuntimeProvider({
       const res = await requestTransport<DeviceInfoResponse>(
         deviceId,
         activeTransport === "http"
-          ? httpBaseUrlForDevice(device)
+          ? httpRequestBaseUrlForDevice(device, runtimeById[deviceId])
           : device.baseUrl,
         activeTransport,
         "info",
@@ -958,14 +1240,32 @@ export function DeviceRuntimeProvider({
           deviceId.trim().toLowerCase();
         setRuntimeById((prev) => {
           const current = prev[deviceId];
-          if (!current || current.identityVerified === identityVerified) {
+          if (
+            !current ||
+            (current.identityVerified === identityVerified &&
+              current.deviceInfo === checked.value)
+          ) {
             return prev;
           }
           return {
             ...prev,
-            [deviceId]: { ...current, identityVerified },
+            [deviceId]: {
+              ...current,
+              identityVerified,
+              deviceInfo: checked.value,
+            },
           };
         });
+        if (identityVerified) {
+          const cache = deviceNameCacheFromInfo(checked.value);
+          if (cache.state !== "unknown") {
+            void updateDeviceNameCache(
+              deviceId,
+              cache,
+              checked.value.device.hostname,
+            );
+          }
+        }
         preferredTransportByDevice.current[deviceId] = activeTransport;
         if (activeTransport === "http") {
           const rebound = verifiedWifiHttpBaseUrl(checked.value, deviceId);
@@ -977,14 +1277,14 @@ export function DeviceRuntimeProvider({
       return checked;
     },
     [
-      coordination.role,
+      coordinator,
       devices,
-      isLeader,
       markChannelResult,
       rebindHttpBaseUrl,
       requestLeaderRpc,
       requestTransport,
       runtimeById,
+      updateDeviceNameCache,
     ],
   );
 
@@ -1018,14 +1318,75 @@ export function DeviceRuntimeProvider({
         };
       }
       for (const transport of transports) {
+        const confirmedBinding = identityBindingByDevice.current[deviceId];
+        let dispatchBinding: object | string | null = null;
+        if (transport === "http") {
+          dispatchBinding = httpRequestBaseUrlForDevice(
+            device,
+            runtimeById[deviceId],
+          );
+        } else if (transport === "web_serial") {
+          dispatchBinding = getWebSerialDeviceTransport(deviceId);
+        } else {
+          const target = resolveLocalUsbTarget({
+            deviceId,
+            devices,
+            cachedPortPath: localUsbPortByDevice.current[deviceId],
+            linkedPortPath: getLocalUsbDeviceLink(deviceId),
+          });
+          dispatchBinding =
+            target?.kind === "port_path"
+              ? `port:${target.portPath}`
+              : target
+                ? (confirmedBinding?.binding ?? null)
+                : null;
+        }
+        const identityError = runtimeMutationIdentityError(
+          method,
+          isRuntimeIdentityVerifiedForBinding(
+            runtimeById[deviceId],
+            transport,
+            confirmedBinding,
+            dispatchBinding,
+          ),
+        );
+        if (identityError) {
+          return { ok: false, error: identityError };
+        }
+        const authorizationError =
+          getMutationDispatchAuthorizationError(method);
+        if (authorizationError) {
+          return {
+            ok: false,
+            error: authorizationError,
+          };
+        }
         const candidate = await requestTransport<T>(
           deviceId,
-          transport === "http" ? httpBaseUrlForDevice(device) : device.baseUrl,
+          transport === "http"
+            ? httpRequestBaseUrlForDevice(device, runtimeById[deviceId])
+            : device.baseUrl,
           transport,
           method,
           params,
         );
+        const hasCurrentLease = coordinator.hasCurrentLease();
+        if (RUNTIME_MUTATION_METHODS.has(method) && !hasCurrentLease) {
+          const fencedResult = fenceRuntimeMutationResult(
+            candidate,
+            hasCurrentLease,
+          );
+          markChannelResult(deviceId, transport, fencedResult);
+          return fencedResult;
+        }
         markChannelResult(deviceId, transport, candidate);
+        if (
+          !candidate.ok &&
+          candidate.error.kind === "busy" &&
+          candidate.error.recovery === "takeover"
+        ) {
+          return candidate;
+        }
         if (method === "identify") {
           res = candidate;
           const definitePreDispatchOffline =
@@ -1073,7 +1434,15 @@ export function DeviceRuntimeProvider({
       }
       return res;
     },
-    [devices, markChannelResult, orderedTransports, requestTransport],
+    [
+      coordinator,
+      devices,
+      getMutationDispatchAuthorizationError,
+      markChannelResult,
+      orderedTransports,
+      requestTransport,
+      runtimeById,
+    ],
   );
 
   const refreshCanonicalPowerConfig = useDeviceRuntimePowerLock({
@@ -1081,12 +1450,14 @@ export function DeviceRuntimeProvider({
     isLeader,
     runtimeByIdRef,
     runDeviceCommand,
+    runSharedMutation,
     syncObservedPowerLock,
     syncPowerConfigSnapshot,
   });
 
   const {
     clearIdleBias,
+    clearDeviceName,
     clearWifi,
     handleRuntimeRpcRequest,
     identify,
@@ -1103,23 +1474,21 @@ export function DeviceRuntimeProvider({
     setIdleBias,
     setLock,
     setData,
+    setDeviceName,
     setPower,
     setPowerRuntime,
     setRoute,
     wifiConfig,
   } = createDeviceRuntimeActions({
     coordinator,
-    coordinationRole: coordination.role,
-    coordinationRoleRef,
     currentTabId: coordination.currentTabId,
     deviceInfo,
     devices,
-    isLeader,
-    isLeaderRef,
     pushToast,
     requestLeaderRpc,
     refreshCanonicalPowerConfig,
     refreshDevice,
+    invalidateDevicePoll,
     runDeviceCommand,
     runSharedMutation,
     runtimeByIdRef,
@@ -1128,12 +1497,14 @@ export function DeviceRuntimeProvider({
     syncObservedPowerLock,
     syncPdDiagnosticsSnapshot,
     syncPowerConfigSnapshot,
+    updateDeviceNameCache,
   });
   rpcRequestHandlerRef.current = handleRuntimeRpcRequest;
 
   const value = useMemo<DeviceRuntimeContextValue>(() => {
     return buildDeviceRuntimeContextValue({
       now,
+      devices,
       runtimeById,
       coordination,
       canControlHardware: true,
@@ -1161,10 +1532,14 @@ export function DeviceRuntimeProvider({
       setData,
       replug,
       setUsbCDownstreamRoute: setRoute,
+      setDeviceName,
+      clearDeviceName,
     });
   }, [
     clearWifi,
+    clearDeviceName,
     coordination,
+    devices,
     deviceInfo,
     identify,
     idleBias,
@@ -1173,6 +1548,7 @@ export function DeviceRuntimeProvider({
     powerConfig,
     reboot,
     refreshDevice,
+    setDeviceName,
     replug,
     resetSettings,
     restoreDefaults,

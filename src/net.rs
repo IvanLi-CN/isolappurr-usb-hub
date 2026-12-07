@@ -17,6 +17,7 @@ use esp_radio::{
     wifi::{self, ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent},
 };
 use heapless::{String as HString, Vec};
+use isolapurr_firmware_core::device_name::DeviceDisplayName;
 use isolapurr_usb_hub::display_ui::{NormalUiPortBadge, NormalUiPortMode};
 use isolapurr_usb_hub::idle_bias::{IDLE_BIAS_POINT_COUNT, IdleBiasMetadata};
 use isolapurr_usb_hub::power_config::{
@@ -310,6 +311,23 @@ pub enum ApiActiveProtocol {
 }
 
 impl ApiActiveProtocol {
+    pub const fn from_sw2303(
+        protocol: isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol,
+    ) -> Self {
+        match protocol {
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::PdFixed => Self::Pd,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Pps => Self::Pps,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Qc20 => Self::Qc20,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Qc30 => Self::Qc30,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Fcp => Self::Fcp,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Afc => Self::Afc,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Scp => Self::Scp,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Pe20 => Self::Pe20,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Bc12 => Self::Bc12,
+            isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol::Sfcp => Self::Sfcp,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pd => "pd",
@@ -477,6 +495,12 @@ pub enum ApiSettingsResetScope {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiDeviceNameCommand {
+    Set(DeviceDisplayName),
+    Clear,
+}
+
 impl ApiSettingsResetScope {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -494,6 +518,7 @@ pub struct ApiPendingActions {
     pub power_runtime: Option<ApiPowerRuntimeCommand>,
     pub idle_bias: Option<ApiIdleBiasCommand>,
     pub settings_reset: Option<ApiSettingsResetScope>,
+    pub device_name: Option<ApiDeviceNameCommand>,
 }
 
 impl ApiPendingActions {
@@ -506,6 +531,7 @@ impl ApiPendingActions {
             power_runtime: None,
             idle_bias: None,
             settings_reset: None,
+            device_name: None,
         }
     }
 }
@@ -517,6 +543,10 @@ pub struct ApiSharedState {
     pub pd: ApiPdSnapshot,
     pub power: ApiPowerSnapshot,
     pub idle_bias: ApiIdleBiasSnapshot,
+    pub device_display_name: Option<DeviceDisplayName>,
+    /// A device-name EEPROM write remains busy until its waiter consumes the
+    /// result signal, preventing a second request from reusing that signal.
+    pub device_name_inflight: bool,
     /// Monotonically increments for each accepted identify request. The runtime
     /// consumes this edge and restarts its fixed-duration local presentation.
     pub identify_sequence: u32,
@@ -541,6 +571,8 @@ impl ApiSharedState {
             pd: ApiPdSnapshot::unknown(),
             power: ApiPowerSnapshot::unknown(),
             idle_bias: ApiIdleBiasSnapshot::unknown(),
+            device_display_name: None,
+            device_name_inflight: false,
             identify_sequence: 0,
             identify_requested_at_ms: 0,
             identify_rendered_sequence: 0,
@@ -945,10 +977,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn http_json_string_parser_accepts_unicode_escapes_and_surrogate_pairs() {
+        assert_eq!(
+            extract_body_string(r#"{"name":"\u732b"}"#, "name"),
+            Some(String::from("猫")),
+        );
+        assert_eq!(
+            extract_body_string(r#"{"name":"\uD83D\uDE00"}"#, "name"),
+            Some(String::from("😀")),
+        );
+        assert_eq!(extract_body_string(r#"{"name":"\uD83D"}"#, "name"), None,);
+    }
+
+    #[test]
     fn unknown_hub_snapshot_defaults_to_upgrade_route() {
         assert_eq!(
             ApiHubSnapshot::unknown().usb_c_downstream_route,
             UsbCDownstreamRoute::Mcu
+        );
+    }
+
+    #[test]
+    fn active_protocol_mapping_keeps_pd_fixed_pps_and_other_protocols_distinct() {
+        use isolapurr_firmware_core::pd_i2c::Sw2303ActiveProtocol;
+
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::PdFixed),
+            ApiActiveProtocol::Pd
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Pps),
+            ApiActiveProtocol::Pps
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Qc20),
+            ApiActiveProtocol::Qc20
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Qc30),
+            ApiActiveProtocol::Qc30
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Fcp),
+            ApiActiveProtocol::Fcp
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Afc),
+            ApiActiveProtocol::Afc
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Scp),
+            ApiActiveProtocol::Scp
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Pe20),
+            ApiActiveProtocol::Pe20
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Bc12),
+            ApiActiveProtocol::Bc12
+        );
+        assert_eq!(
+            ApiActiveProtocol::from_sw2303(Sw2303ActiveProtocol::Sfcp),
+            ApiActiveProtocol::Sfcp
         );
     }
 
@@ -975,7 +1066,7 @@ mod tests {
     #[test]
     fn pd_diagnostics_json_keeps_usb_c_actual_in_object() {
         let mut body = String::new();
-        let pd = ApiPdSnapshot {
+        let mut pd = ApiPdSnapshot {
             usb_c_power_enabled: true,
             sw2303_i2c_allowed: true,
             sw2303_profile_applied: true,
@@ -1030,9 +1121,27 @@ mod tests {
 
         write_pd_diagnostics_json(&mut body, &pd, &idle_bias);
 
+        assert!(body.contains("\"active_protocol\":\"pd\""));
+        assert!(body.contains("\"mode\":{\"kind\":\"pd\",\"label\":\"PD Fixed\"}"));
         assert!(body.contains("\"usb_c_actual\":{\"status\":\"ok\",\"voltage_mv\":8950,\"current_ma\":42,\"power_mw\":376,\"sample_uptime_ms\":1500},\"tps_setpoint\""));
         assert!(body.contains("\"iout_limit_ma\":3000,\"ilim_ma\":3000"));
         assert!(body.contains("\"thermal\":{\"sensors\":{\"mcu\":{\"temperature_deci_c\":795,\"status\":\"ok\"},\"tmp112\":{\"temperature_deci_c\":812,\"status\":\"ok\"}},\"hottest_temperature_deci_c\":812,\"state\":\"derating\",\"reason\":\"tmp112_hot\",\"effective_power_watts\":90,\"sample_uptime_ms\":1500}"));
+
+        body.clear();
+        pd.active_protocol = Some(ApiActiveProtocol::Pps);
+        pd.usb_c_display_mode = NormalUiPortMode::Pps;
+        write_pd_diagnostics_json(&mut body, &pd, &idle_bias);
+
+        assert!(body.contains("\"active_protocol\":\"pps\""));
+        assert!(body.contains("\"mode\":{\"kind\":\"pps\",\"label\":\"PPS\"}"));
+
+        body.clear();
+        pd.active_protocol = None;
+        pd.usb_c_display_mode = NormalUiPortMode::Unknown;
+        write_pd_diagnostics_json(&mut body, &pd, &idle_bias);
+
+        assert!(body.contains("\"active_protocol\":null"));
+        assert!(body.contains("\"mode\":{\"kind\":\"unknown\",\"label\":\"Unknown\"}"));
     }
 
     #[test]

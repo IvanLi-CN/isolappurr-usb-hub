@@ -6,7 +6,7 @@ pub mod types;
 pub mod usbpd_adapter;
 
 pub use allowlist::{I2cAllowlist, PdI2cAddr};
-pub use types::{PowerRequest, PowerSetpoint};
+pub use types::{PowerRequest, PowerSetpoint, ProtocolStatus, Sw2303ActiveProtocol};
 
 /// SW2303 7-bit I2C address.
 pub const SW2303_ADDR_7BIT: u8 = 0x3C;

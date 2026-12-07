@@ -2,6 +2,7 @@
 
 pub mod api_contract;
 pub mod data_route;
+pub mod device_name;
 pub mod display_ui;
 pub mod hardware_discovery;
 pub mod identify;

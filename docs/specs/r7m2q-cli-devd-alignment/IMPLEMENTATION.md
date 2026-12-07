@@ -5,6 +5,9 @@
 - Port maintenance now includes the explicit runtime data-link command: `isolapurr ports data --port <id> --connected <true|false>`, IPC `device.port.data_set`, and the aligned device bridge route. The older replug command remains a compatibility pulse action. The released CLI workflow and user-operation guidance expose the command and its power-off rejection boundary.
 
 - `isolapurr-devd` and `isolapurr` host-tools package added under `tools/isolapurr-host`.
+- HTTP port-power requests normalize the CLI boolean to the firmware API's
+  required `enabled=0|1` query encoding; the Local USB/devd JSON path remains
+  boolean-based.
 - `isolapurr-devd serve` exposes a local IPC daemon by default: Unix domain socket on macOS/Linux and Windows named pipe on Windows. It tracks connected IPC clients and exits after the configured idle timeout when no clients remain.
 - `isolapurr-devd bridge-http` exposes the device-centric localhost HTTP bridge, token bootstrap, Local USB scanning, leases, session traces, storage import/list/save, Wi-Fi/ports/status/route/diagnostics/power-config proxy methods, firmware catalog validation, and guarded flash/reset endpoints.
 - `isolapurr` exposes released-style CLI entrypoints for hardware memory, discovery/devices/status, Wi-Fi, ports, flash, reset, monitor, and diagnostics over IPC, with sibling daemon auto-start when available.
@@ -12,6 +15,7 @@
   left-column/right-rail flashing layout, a bundled release picker, and entry
   points from both the Dashboard add-device area and device Settings.
 - `isolapurr settings reset wifi|other`, IPC `device.settings.reset`, and `POST /api/v1/devices/{id}/settings/reset` are implemented with the same transport guardrails as the device firmware contract. Local USB `scope=other` now tolerates a brief serial drop during runtime default re-apply by re-reading route and power state after reconnect before returning success.
+- Hardware-owned UTF-8 display names now use `isolapurr settings name show|set|clear`, IPC `device.settings.name.*`, bridge `GET|PUT|DELETE /api/v1/devices/{id}/settings/name`, and additive firmware info/capability fields. Host clients trim before sending, enforce the 1-48 byte/no-control contract, and retain the name independently from `hardware save --name`.
 - `isolapurr discover` now performs actual mixed discovery: LAN candidates come
   from mDNS/DNS-SD `_http._tcp.local` browsing plus verified `GET /api/v1/info`
   responses, Local USB candidates come from the current devd scan, and saved

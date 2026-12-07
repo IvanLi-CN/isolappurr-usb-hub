@@ -11,7 +11,7 @@ import { AddDeviceUiProvider } from "./app/add-device-ui";
 import { DemoModeProvider, useDemoMode } from "./app/demo-mode";
 import { DemoLink, useDemoNavigate } from "./app/demo-navigation";
 import { DesktopAgentProvider } from "./app/desktop-agent-ui";
-import { DeviceRuntimeProvider } from "./app/device-runtime";
+import { DeviceRuntimeProvider, useDeviceRuntime } from "./app/device-runtime";
 import { DevicesProvider, useDevices } from "./app/devices-store";
 import { ThemeProvider } from "./app/theme-ui";
 import type { AddDeviceInput } from "./domain/devices";
@@ -24,6 +24,7 @@ import { FirmwareFlashPage } from "./pages/FirmwareFlashPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { PwaInstallProvider } from "./pwa/install";
 import { AppLayout } from "./ui/layout/AppLayout";
+import { formatDeviceClipboardContent } from "./ui/layout/deviceClipboard";
 import { DeviceListPanel } from "./ui/panels/DeviceListPanel";
 import { ToastProvider } from "./ui/toast/ToastProvider";
 
@@ -32,6 +33,7 @@ function RootLayout() {
   const location = useLocation();
   const { enabled: demoEnabled } = useDemoMode();
   const { devices, addDevice, getDevice, upsertDevice } = useDevices();
+  const runtime = useDeviceRuntime();
   const navigate = useDemoNavigate();
   const forceEmptySidebar =
     demoEnabled && location.pathname.replace(/\/$/, "") === "/flash";
@@ -51,12 +53,27 @@ function RootLayout() {
     selectedDevice && selectedDevice.id.length > 6
       ? selectedDevice.id.slice(0, 6)
       : selectedDevice?.id;
+  const connectionPresentation = selectedDevice
+    ? runtime.connectionPresentation(selectedDevice.id)
+    : null;
   const headerInfo =
     isDeviceDetailRoute && selectedDevice
       ? {
-          mobileTitle: selectedDevice.name,
-          subtitle: `id: ${shortId} • ${selectedDevice.baseUrl}`,
-          title: selectedDevice.name,
+          mobileTitle: runtime.displayName(selectedDevice.id),
+          nameEditable:
+            runtime.displayNameInfo(selectedDevice.id)?.capabilities
+              ?.device_name === true,
+          onSaveName: (value: string) =>
+            runtime.setDeviceName(selectedDevice.id, value),
+          subtitle: `id: ${shortId} • ${connectionPresentation?.endpointLabel ?? "Unavailable"}`,
+          title: runtime.displayName(selectedDevice.id),
+          clipboardContent: formatDeviceClipboardContent({
+            deviceName: runtime.displayName(selectedDevice.id),
+            deviceId: selectedDevice.id,
+            connection:
+              connectionPresentation?.connectionLabel ?? "Not connected",
+            endpoint: connectionPresentation?.endpointLabel ?? "Unavailable",
+          }),
         }
       : null;
 

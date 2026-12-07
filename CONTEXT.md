@@ -2,6 +2,15 @@
 
 ## Device identity
 
+- `device display name`
+  An optional UTF-8 label assigned by the owner and persistently owned by one
+  hub. When set, it is the primary owner-facing designation, but it is not a
+  device identifier or network address.
+
+- `local device profile name`
+  A client-stored cached fallback for presenting a hub when its hardware
+  display name cannot be read. It never overrides a hardware display name.
+
 - `device_id`
   The only owner-facing device identity for an IsolaPurr USB Hub.
   It is a 12-character lowercase hex string derived from the base eFuse MAC with byte order `mac[3..6] + mac[0..3]`.
@@ -14,8 +23,23 @@
 
 - `USB port ID`
   The OS-visible Local USB `port_path`, such as `/dev/cu.usbmodem21221401`.
-  It is only valid for advanced Local USB flows such as first flash, firmware upgrade, add-device bootstrap, and development maintenance.
+  It describes a Local USB connection endpoint. As a user-supplied selector,
+  it is only valid for advanced Local USB flows such as first flash, firmware
+  upgrade, add-device bootstrap, and development maintenance.
   It is not a second device identity.
+
+## Connection paths
+
+- `active transport`
+  The connection path currently used to communicate with a saved Hub. It describes the current path, not every available path or the client's saved preference.
+  _Avoid_: preferred transport, available transport.
+
+- `active connection endpoint`
+  The transport-specific address or port information for a Hub's current
+  primary connection. It belongs to that connection, can change independently
+  of the Hub's identity, and is unavailable when the Hub is disconnected.
+  A saved address or a last successful connection is not a current endpoint.
+  _Avoid_: device identity, saved endpoint, last endpoint.
 
 ## Excluded terms
 
@@ -87,10 +111,10 @@
   sink attaches. It does not mean the sink is currently using that protocol.
 
 - `active protocol`
-  The live protocol currently negotiated on USB-C, exposed by PD diagnostics.
-  The Web Power panel uses this term for the visually highlighted protocol
-  card. It is distinct from `enabled protocol`, because several protocols may
-  stay enabled while only one protocol is active at a time.
+  The concrete charging mode currently negotiated on USB-C, such as PD Fixed
+  or PPS. It is distinct from `enabled protocol`, because several protocols
+  may stay enabled while only one protocol is active at a time. If the live
+  mode cannot be confirmed, the active protocol is unknown.
 
 - `fast-charge profile`
   The saved per-protocol high-voltage and current-limit toggles that extend the

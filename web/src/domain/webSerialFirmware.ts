@@ -12,6 +12,7 @@ const DEFAULT_JSONL_TIMEOUT_MS = 5_000;
 export type WebSerialOperationOptions = {
   signal?: AbortSignal;
   deadlineAt?: number;
+  beforeDispatch?: () => boolean;
 };
 
 function probeTimeoutError(): Error {
@@ -256,6 +257,26 @@ export class WebSerialJsonlTransport {
     return port;
   }
 
+  getActivePortUsbInfo(): {
+    usbVendorId?: number;
+    usbProductId?: number;
+  } | null {
+    if (!this.port) {
+      return null;
+    }
+    try {
+      const info = this.port.getInfo?.();
+      return info
+        ? {
+            usbVendorId: info.usbVendorId,
+            usbProductId: info.usbProductId,
+          }
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
   async request(
     request: JsonlRequest,
     options: WebSerialOperationOptions = {},
@@ -281,10 +302,14 @@ export class WebSerialJsonlTransport {
     const response = this.waitForResponse(request, options);
     try {
       await runWithinOperationDeadline(
-        () =>
-          this.writer?.write(
+        () => {
+          if (options.beforeDispatch && !options.beforeDispatch()) {
+            throw new Error("Web Serial request rejected by dispatch guard");
+          }
+          return this.writer?.write(
             new TextEncoder().encode(payload),
-          ) as Promise<void>,
+          ) as Promise<void>;
+        },
         options,
         () => this.disconnect().catch(() => undefined),
       );

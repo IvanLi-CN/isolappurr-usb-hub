@@ -1,4 +1,5 @@
 import { agentFetch, type DesktopAgent } from "./desktopAgent";
+import type { DeviceApiError } from "./deviceApi";
 import type {
   BundledFirmwareAsset,
   BundledFirmwareRelease,
@@ -59,6 +60,29 @@ export class LocalUsbAgentHttpError extends Error {
     this.status = status;
     this.code = code;
     this.retryable = retryable;
+  }
+}
+
+export class LocalUsbDispatchAuthorizationError extends Error {
+  readonly deviceError: DeviceApiError;
+
+  constructor(deviceError: DeviceApiError) {
+    super(deviceError.message);
+    this.deviceError = deviceError;
+  }
+}
+
+type LocalUsbDispatchGuard = (
+  portPath?: string | null,
+) => DeviceApiError | null;
+
+function assertLocalUsbDispatchAuthorized(
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
+  portPath?: string | null,
+): void {
+  const error = getDispatchAuthorizationError?.(portPath) ?? null;
+  if (error) {
+    throw new LocalUsbDispatchAuthorizationError(error);
   }
 }
 
@@ -433,6 +457,7 @@ export async function sendLocalUsbJsonlRequest(
   agent: DesktopAgent,
   portPath: string,
   request: JsonlRequest,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
 ): Promise<unknown> {
   const previous = localUsbRequestQueues[portPath] ?? Promise.resolve();
   let releaseQueue: () => void = () => undefined;
@@ -446,7 +471,12 @@ export async function sendLocalUsbJsonlRequest(
     let lastError: Error | null = null;
     for (let attempt = 0; attempt <= LOCAL_USB_BUSY_RETRIES; attempt += 1) {
       try {
-        return await sendLocalUsbJsonlRequestNow(agent, portPath, request);
+        return await sendLocalUsbJsonlRequestNow(
+          agent,
+          portPath,
+          request,
+          getDispatchAuthorizationError,
+        );
       } catch (err) {
         const error =
           err instanceof Error ? err : new Error("Local USB request failed");
@@ -473,18 +503,41 @@ export async function sendDevdLocalUsbJsonlRequest(
   agent: DesktopAgent,
   deviceId: string,
   request: JsonlRequest,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
 ): Promise<unknown> {
-  await ensureDevdLocalUsbDeviceRegistered(agent, deviceId);
+  return (
+    await sendDevdLocalUsbJsonlRequestWithPortPath(
+      agent,
+      deviceId,
+      request,
+      getDispatchAuthorizationError,
+    )
+  ).response;
+}
+
+export async function sendDevdLocalUsbJsonlRequestWithPortPath(
+  agent: DesktopAgent,
+  deviceId: string,
+  request: JsonlRequest,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
+): Promise<{ response: unknown; portPath: string | null }> {
+  const { portPath } = await ensureDevdLocalUsbDeviceRegistered(
+    agent,
+    deviceId,
+    getDispatchAuthorizationError,
+  );
   const endpoint = localUsbMethodEndpoint(deviceId, request);
   let lease: { lease_id: string } | null = null;
   try {
     if (request.method === "reboot") {
+      assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
       lease = await createLocalUsbLease(agent, deviceId);
       endpoint.body = {
         ...(endpoint.body as object),
         lease_id: lease.lease_id,
       };
     }
+    assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
     const res = await agentFetch(agent, endpoint.path, {
       method: endpoint.method,
       body: endpoint.body ? JSON.stringify(endpoint.body) : undefined,
@@ -501,7 +554,7 @@ export async function sendDevdLocalUsbJsonlRequest(
         json?.error?.retryable,
       );
     }
-    return json?.response ?? json;
+    return { response: json?.response ?? json, portPath };
   } finally {
     if (lease) {
       await releaseLocalUsbLease(agent, lease.lease_id);
@@ -512,12 +565,14 @@ export async function sendDevdLocalUsbJsonlRequest(
 async function ensureDevdLocalUsbDeviceRegistered(
   agent: DesktopAgent,
   deviceId: string,
-): Promise<void> {
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
+): Promise<{ portPath: string | null }> {
+  assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError);
   const res = await agentFetch(agent, "/api/v1/devices/scan", {
     method: "POST",
   });
   const json = (await res.json().catch(() => null)) as {
-    devices?: Array<{ id?: string }>;
+    devices?: Array<{ id?: string; usb?: { portPath?: string } }>;
     error?: { code?: string; message?: string; retryable?: boolean };
   } | null;
   if (!res.ok) {
@@ -528,28 +583,46 @@ async function ensureDevdLocalUsbDeviceRegistered(
       json?.error?.retryable,
     );
   }
-  if (!json?.devices?.some((device) => device.id === deviceId)) {
+  const device = json?.devices?.find((candidate) => candidate.id === deviceId);
+  if (!device) {
     throw new Error(`Local USB device is not available: ${deviceId}`);
   }
+  const portPath = device.usb?.portPath?.trim();
+  const resolvedPortPath = portPath || null;
+  assertLocalUsbDispatchAuthorized(
+    getDispatchAuthorizationError,
+    resolvedPortPath,
+  );
+  return { portPath: resolvedPortPath };
 }
 
 async function sendLocalUsbJsonlRequestNow(
   agent: DesktopAgent,
   portPath: string,
   request: JsonlRequest,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
 ): Promise<unknown> {
   const deviceId = stableLocalUsbDeviceId(portPath);
-  await ensureLocalUsbDeviceRegistered(agent, deviceId, portPath);
+  const getPortPathDispatchError = () =>
+    getDispatchAuthorizationError?.(portPath) ?? null;
+  await ensureLocalUsbDeviceRegistered(
+    agent,
+    deviceId,
+    portPath,
+    getPortPathDispatchError,
+  );
   const endpoint = localUsbMethodEndpoint(deviceId, request);
   let lease: { lease_id: string } | null = null;
   try {
     if (request.method === "reboot") {
+      assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
       lease = await createLocalUsbLease(agent, deviceId);
       endpoint.body = {
         ...(endpoint.body as object),
         lease_id: lease.lease_id,
       };
     }
+    assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
     const res = await agentFetch(agent, endpoint.path, {
       method: endpoint.method,
       body: endpoint.body ? JSON.stringify(endpoint.body) : undefined,
@@ -560,7 +633,12 @@ async function sendLocalUsbJsonlRequestNow(
     } | null;
     if (!res.ok) {
       if (shouldFallbackToLegacySerialApi(res.status)) {
-        return legacyLocalUsbJsonlRequest(agent, portPath, request);
+        return legacyLocalUsbJsonlRequest(
+          agent,
+          portPath,
+          request,
+          getDispatchAuthorizationError,
+        );
       }
       throw new LocalUsbAgentHttpError(
         json?.error?.message ?? `Local USB request failed (${res.status})`,
@@ -570,7 +648,12 @@ async function sendLocalUsbJsonlRequestNow(
       );
     }
     if (!isUsableLocalUsbJson(json)) {
-      return legacyLocalUsbJsonlRequest(agent, portPath, request);
+      return legacyLocalUsbJsonlRequest(
+        agent,
+        portPath,
+        request,
+        getDispatchAuthorizationError,
+      );
     }
     return json?.response ?? json;
   } catch (err) {
@@ -578,7 +661,12 @@ async function sendLocalUsbJsonlRequestNow(
       err instanceof LocalUsbAgentHttpError &&
       shouldFallbackToLegacySerialApi(err.status)
     ) {
-      return legacyLocalUsbJsonlRequest(agent, portPath, request);
+      return legacyLocalUsbJsonlRequest(
+        agent,
+        portPath,
+        request,
+        getDispatchAuthorizationError,
+      );
     }
     throw err;
   } finally {
@@ -592,7 +680,9 @@ async function legacyLocalUsbJsonlRequest(
   agent: DesktopAgent,
   portPath: string,
   request: JsonlRequest,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
 ): Promise<unknown> {
+  assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
   const res = await agentFetch(agent, "/api/v1/serial/request", {
     method: "POST",
     body: JSON.stringify({
@@ -638,7 +728,9 @@ async function ensureLocalUsbDeviceRegistered(
   agent: DesktopAgent,
   deviceId: string,
   portPath: string,
+  getDispatchAuthorizationError?: LocalUsbDispatchGuard,
 ): Promise<void> {
+  assertLocalUsbDispatchAuthorized(getDispatchAuthorizationError, portPath);
   const res = await agentFetch(agent, "/api/v1/serial/register", {
     method: "POST",
     body: JSON.stringify({ portPath }),
@@ -686,6 +778,17 @@ function localUsbMethodEndpoint(
       };
     case "wifi.clear":
       return { method: "DELETE", path: `/api/v1/devices/${deviceId}/wifi` };
+    case "settings.name.set":
+      return {
+        method: "PUT",
+        path: `/api/v1/devices/${deviceId}/settings/name`,
+        body: { name: String(params.name ?? "").trim() },
+      };
+    case "settings.name.clear":
+      return {
+        method: "DELETE",
+        path: `/api/v1/devices/${deviceId}/settings/name`,
+      };
     case "settings.reset":
       return {
         method: "POST",

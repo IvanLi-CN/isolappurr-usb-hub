@@ -1,5 +1,36 @@
 # Implementation
 
+## PPS3 Current-Limit Application
+
+`apply_enable_profile` calls the typed `sw2303` `set_pps3_current_limit` API after `configure_pd`. Firmware and firmware-core resolve the published crates.io `sw2303` version `0.0.2` through `Cargo.lock`, whose registry checksum identifies the release package. The driver owns the PPS3 current-limit register semantics, performs the read-modify-write, preserves unrelated bits, and propagates I2C errors. A saved `3000` selects `Pps3CurrentLimit::I3A`; `5000` selects `Pps3CurrentLimit::I5A`. The independent `pd_pps_5a` setting, EEPROM encoding, and full readback success gate retain their existing behavior.
+
+`crates/isolapurr-firmware-core/tests/sw2303_profile.rs` imports the production profile implementation and exercises the published async driver through an I2C register model. It covers 60 W / 3 A application from a 5 A register state, independent PD/PPS 5 A configuration, restoration from a 3 A register state, repeated application, preservation of the other B4 bits, write failure, and ignored-write readback mismatch. The tests run with the existing `just firmware-core-test` and firmware CI host-test step.
+
+The standalone `tools/test-sw2303-host.sh` helper checks out the published `0.0.2` release commit `12268070f94e1d6ba82fe834261ec696766e900e` in a host-temporary cache outside the IsolaPurr workspace before running the driver tests. This commit matches both the `release/0.0.2` tag and the registry package's `.cargo_vcs_info.json`. The helper rejects in-workspace temporary paths and symlink checkout entries, keeping Cargo from misclassifying the external driver as a workspace member; product dependencies use the registry rather than that checkout.
+
+Before the typed driver call, the 3 A regression reads back `5000` instead of `3000`; restoring defaults also leaves a stale 3 A bit. The corrected implementation passes these register-model cases. A persistent readback mismatch keeps `sw2303_profile_applied=false` and makes the existing runtime retry after 60 seconds. Host tests establish the typed call path, driver read-modify-write, and readback correction; they do not establish sink-visible capabilities, physical output current, or that correcting this mismatch eliminates a particular source's periodic VBUS interruption. Those observations require a reviewed candidate followed by separately authorized hardware validation.
+
+## Live Protocol Diagnostics
+
+- `read_power_request()` reads SW2303 `FastChargingStatus` (`REG 0x06`) once
+  and decodes the low protocol-ID nibble: ID `6` maps to fixed USB-PD and ID
+  `7` maps to PPS; supported non-PD IDs retain their prior API mappings.
+- `PowerRequest.protocol_status` represents active, confirmed inactive, or
+  unknown evidence. Failed status/CC reads and retry backoff expose unknown and
+  `active_protocol=null`; cached request voltage/current are still used by the
+  existing TPS fallback without carrying protocol evidence.
+- Web diagnostics keep the existing `pd`/`pps`/null API values. The Power grid
+  and Dashboard label PD as `PD Fixed`; connected unknown state uses neutral
+  `Unknown` display mode without activating any protocol card.
+- The GC9307 LCD shows `PD FIXED`, `PPS`, `DC`, `UNKNOWN`, or `OFF` from the
+  same firmware display state while retaining live measurements and manual TPS
+  setpoint behavior.
+- `tools/render_dashboard_preview.rs` includes the production Dashboard,
+  surface, glyph assets, and shared numeric formatter, with only hardware
+  telemetry and dimensions stubbed for deterministic host rendering.
+- Web stories cover PD Fixed, PPS, and Unknown; the host LCD preview renders
+  the corresponding states from deterministic inputs.
+
 ## Web Telemetry Formatting
 
 - Added one shared Web formatter for live `mV/mA/mW` telemetry and used it in
@@ -169,6 +200,50 @@
   transport bootstrap, polling, command serialization, and lock heartbeat while
   every same-origin tab forwards power reads and writes through the shared
   runtime queue.
+- Hardened the shared mutation boundary so cross-tab RPC timeouts and stale
+  leaders return a takeover-retryable busy result, never start a new device
+  write after losing the lease, and keep the Power draft available to a manual
+  `Retry` toast action.
+- Verified browser lease acquisition after expired-lease takeover requests and
+  rechecked runtime authority as HTTP and Local USB requests leave their
+  queues and immediately before Web Serial writes, including fallback
+  transports. Queue contention tests prove stale mutations never reach those
+  dispatch boundaries. Shared mutations also fence the result after their
+  awaited canonical refresh, and RPC mutation responses apply the same final
+  authority check before reaching a follower.
+- Runtime coordinator shutdown now releases its active browser lease before
+  removing listeners, with coverage for stop/unmount-style replacement.
+- Runtime subscriptions now live for the coordinator's full provider lifetime;
+  leadership changes update the observed role without stopping and restarting
+  the coordinator, preventing a newly acquired lease from being released
+  during an in-flight device mutation.
+- Added a persisted per-device mutation fence around the shared mutation queue.
+  A second tab now receives the same takeover-retryable busy result while the
+  first tab's device request is still in flight, including when the first tab
+  is suspended after losing its browser lease. The 210-second fence covers the
+  longest supported Local USB JSONL request plus recovery margin and is
+  released after canonical refresh completes. Fence acquisition and
+  owner-safe release use a scoped Web Locks protocol, and live
+  and `?demo=true` fences use separate storage keys. Regression coverage also
+  exercises a follower takeover result and clears the unique Retry toast after
+  a later successful save. Browsers without Web Locks receive the same
+  takeover-retryable busy result without a device dispatch rather than using an
+  unsafe cross-context storage compare-and-swap approximation. The same safe
+  refusal applies when persistent browser storage is unavailable. Long-running
+  mutations hold the Web Lock through the full invoke lifecycle, while the
+  persisted record is renewed as an additional recovery signal. Local USB
+  registration, busy retries, devd dispatches, and legacy fallbacks all receive
+  the current mutation authorization guard immediately before their requests.
+- Added Power-panel interaction coverage proving `Retry` takes over first and
+  resubmits the latest draft for the failed save source: automatic Fixed PDO
+  retries preserve unsaved `Output mode` edits, while explicit `Save and apply`
+  retries include the latest `Output mode` draft. Successful retries trust
+  canonical readback; ordinary device-busy, offline, and API failures keep their
+  existing paths without exposing takeover actions.
+- Scoped snapshot hydration to coordinator changes so leadership-effect restarts
+  cannot replace initialized device state with an older empty snapshot; missing
+  poll generations now compare as `0` to avoid recursively restarting the first
+  poll.
 - Split the cross-tab Power runtime namespace by mode so `?demo=true` pages
   use a separate lease/snapshot scope from live saved-device pages. This keeps
   same-origin demo data from poisoning the live device card and Power snapshot.
