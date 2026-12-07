@@ -10,7 +10,7 @@
 ## Replacements / Background
 
 - 仓库原有两套相邻合同：`docs/specs/r7m2q-cli-devd-alignment/SPEC.md` 的 `firmware.name` + `firmware.version` 目标校验，以及 `docs/specs/x6cua-device-identify/SPEC.md` 的能力声明。两者都没有覆盖「镜像是否为目标板编译」。
-- `tps-husb` 的输入控制器由 FUSB302B 改为 HUSB311BLA 后，原有「双 FUSB302B」检出向量无法再成立：HUSB311BLA 不应答 FUSB302B 的地址与身份判据（摘录见 `docs/datasheets/husb311-datasheet.md`）。
+- `tps-husb` 的输入控制器由 FUSB302B 改为 HUSB311BLA 后，原有「双 FUSB302B」检出向量无法再成立：HUSB311BLA 位于 `0x4E`，在 `0x22` 上不应答；其 `0x00` 读数为 `0x99`，会命中 FUSB302B 的高半字节家族判据（摘录见 `docs/datasheets/husb311-datasheet.md`）。
 
 ## Related Changes
 

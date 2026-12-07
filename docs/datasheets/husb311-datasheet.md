@@ -1,6 +1,6 @@
 # HUSB311 USB Type-C 端口控制器（TCPC）关键事实
 
-本文件汇总 U10 的寄存器、电气事实、厂商 PD 版本声明与版本差异；不替代厂商手册。
+本文件是 U10 的寄存器、电气事实、厂商 PD 版本声明与版本差异摘录；权威依据为上文所列厂商手册。
 来源为 Hynetek HUSB311 Rev. 2.10（2025-07）：
 <https://en.hynetek.com/uploadfiles/site/219/news/ca6ee2a7-7671-4194-9fd0-3f02fd4126ac.pdf>。
 本版网表中 U10 记录的数据手册链接指向同一手册的 Rev. 2.6 镜像
@@ -56,8 +56,8 @@ CC 逻辑、BMC 编解码与报文搬运。**不得把厂商的合规声明当�
 | `0x04`/`0x05` | `DEVICE_ID` | 0x0000 | 全零 |
 | `0x06` | `USBTYPEC_REV` | 0x11 | Type-C 1.1 |
 | `0x08` | `USBPD_REV_VER` | 0x11 | PD 版本 1.1 |
-| `0x0A`/`0x0B` | `PD_INTERFACE_REV` / `PDIF_REV` | 0x10 | 接口版本 1.0 |
 | `0x09` | `USBPD_REV` | 0x20 | PD Revision 2.0 |
+| `0x0A`/`0x0B` | `PD_INTERFACE_REV` / `PDIF_REV` | 0x10 | 接口版本 1.0 |
 
 **正向识别判据**：`VENDOR_ID == 0x2E99 && PRODUCT_ID == 0x0311`。
 
@@ -155,14 +155,14 @@ Present 上限、补充 `VCONN` 过流阈值上下限、加入 TID 编号、更�
 信息；Rev. 2.10 删除 `HUSB311_ELA` / `HUSB311_DCC` 两个订购型号。
 
 地址（`HUSB311BLA`/`HUSB311_ACC` = 0x4E）、身份寄存器、`0x2E`/`0x2F` 报文层
-字段与 `VBUS` 绝对最大在两版一致。Rev 2.6 另有两个 0x3E 型号（`ELA`/`DCC`），
-Rev 2.10 删除。
+字段与 `VBUS` 绝对最大在两版一致。Rev 2.6 另有两个 0x3E 型号（`ELA`/`DCC`）。
 
-`VCONN` 相关条目不一致，Rev 2.10 标为保留的有：`0x1C` 的
+`VCONN` 相关条目不一致，Rev 2.6 有、Rev 2.10 标为保留的有：`0x1C` 的
 `EN_VCONN`/`VCONN_POWER_SPT`、`0x1F` 的 `VCON_OV`/`VCON_OC`、`0x1B` 的
-`DIS_VCON_OV`、`0x26` 的 `VCONN_POWER`/`VCONN_OCF`；推荐工作条件中的 VCONN
-供电行也被删除。修订历史只记“修改 VCONN Present 上限”与“补充 VCONN 过流阈值
-上下限”，并未记录这些位被移除。
+`DIS_VCON_OV`/`DIS_VCON_OC`、`0x1E` 的 `VCONN_PRESENT`、`0x26` 的
+`VCONN_POWER`/`VCONN_OCF`；推荐工作条件中的 VCONN 供电行也被删除。修订历史
+只记“修改 VCONN Present 上限”与“补充 VCONN 过流阈值上下限”，并未记录这些位
+被移除。
 
 ## 引用
 

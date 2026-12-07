@@ -4,7 +4,7 @@
 
 ## Context and Scope
 
-- Context: 仓库维护 `tps-sw`、`tps-fusb`、`tps-husb` 三个并存的硬件版本，各自使用独立编译期固件 profile。设备需要向主机报告自己是否真的在为目标板运行，否则主机无法区分「能力不支持」与「固件不是为这块板编译的」。
+- Context: 仓库维护 `tps-sw`、`tps-fusb`、`tps-husb` 三个并存的硬件版本；每个变体的固件镜像绑定一个独立的编译期 profile。设备需要向主机报告自己是否真的在为目标板运行，否则主机无法区分「能力不支持」与「固件不是为这块板编译的」。
 - In scope: profile 身份字段、物理板检出证据、匹配判据、判据不成立时的命令降级边界，以及 `tps-husb` 的检出向量。
 - Out of scope: 各 variant 的硬件设计与器件选型；PD 协议栈策略；固件实现细节与寄存器驱动；运行时自动选择 variant。
 
@@ -13,10 +13,10 @@
 - `compiled profile`: 镜像编译期绑定的硬件版本，是该镜像硬件能力的唯一来源。
 - `detected profile`: 固件在固定元件位置上通过只读探针得出的硬件版本结论。
 - `profile compatibility`: 二者的关系，取值 `match`、`mismatch`、`not_verified`。
-- `input sink TCPC`: 向上游取电的 Type-C 协议端点。
-- `output source PHY`: 向下游宣告供电能力的协议端点。
+- `input sink TCPC`: PD 策略由 MCU 执行的变体的上游 Type-C 协议端点。
+- `output source PHY`: PD 策略由 MCU 执行的变体的下游协议端点。
 - `U10`: `tps-husb` 的 `input sink TCPC`，型号 `HUSB311BLA`；地址与身份寄存器期望值见 [HUSB311 数据手册摘录](../../datasheets/husb311-datasheet.md)。
-- `discovery evidence item`: 单个被探测位置的检出结果，含 `location`（固定位置标识）、`address`（7 位 I²C 地址）、`result`（该位置的身份判定，取值如 `husb311`、`fusb302b`、`ina226`、`absent`）、`stable_reads`（连续一致读次数）。
+- `discovery evidence item`: 单个被探测位置的检出结果，含 `location`（固定元件位置标识，取自 `U10`、`U11`、`U17`）、`address`（7 位 I²C 地址）、`result`（身份判定，取值域为 `husb311`、`fusb302b`、`ina226`、`absent`；无法判定时取 `absent`）、`stable_reads`（连续一致读次数，`result` 为 `absent` 时为 0）。
 - `refusal code`: 非 `match` 状态下拒绝改变硬件状态的命令时返回的错误码，恒为 `safe_mismatch`，且 `retryable` 为 false。
 - Interface: 设备 `info` 响应中的 `hardware.compiledProfile`、`hardware.compatibility`、`hardware.discovery` 与 `hardware.hardwareCapabilities` 字段。
 
@@ -58,6 +58,12 @@
 - Inputs: 检出结论。
 - Outputs: `hardware.hardwareCapabilities` 与检出结论无关。
 
+### REQ-PROFILE-008
+
+- `profile compatibility` 的三值 MUST 由检出结论唯一确定：检出得到唯一且等于 `compiled profile` 的结论时为 `match`；得到唯一但不等于 `compiled profile` 的结论时为 `mismatch`；证据缺失、不足或互相冲突而无法得到唯一结论时为 `not_verified`。
+- Inputs: 检出证据集合与 `compiled profile`。
+- Outputs: `hardware.compatibility` 的取值。
+
 ### REQ-PROFILE-007
 
 - `not_verified` MUST NOT 被呈现为能力 `unsupported`，其文案 MUST 与 `unsupported` 可区分。
@@ -88,13 +94,13 @@
 
 - Method: 在 `tps-husb` 实物板上验证两条证据均为正向。
 - covers: `REQ-PROFILE-004`
-- Pass condition: `U10` 返回其 `VENDOR_ID`/`PRODUCT_ID`，`U11` 返回 FUSB302B 家族 ID，检出结论为 `tps-husb`。
+- Pass condition: `U10` 返回其 `VENDOR_ID`/`PRODUCT_ID`，`U11` 返回 FUSB302B 家族 ID；`compiled profile` 为 `tps-husb` 时 `hardware.compatibility` 为 `match`。
 
 ### VER-PROFILE-005
 
-- Method: 分别在匹配、不匹配与 `not_verified` 的目标上执行一条改变硬件状态的命令，并在每个非匹配目标上执行一条只读身份或诊断命令。
+- Method: 分别在匹配、不匹配与 `not_verified` 的目标上执行一条改变硬件状态的命令，并在每个非匹配目标上执行一条只读身份或诊断命令、一条既非身份也非诊断的只读命令。
 - covers: `REQ-PROFILE-005`
-- Pass condition: 匹配时命令生效；不匹配与未验证时改变状态的命令被拒绝并返回 `safe_mismatch`（`retryable` 为 false），只读命令仍可用。
+- Pass condition: 匹配时命令生效；不匹配与未验证时改变状态的命令被拒绝并返回 `safe_mismatch`（`retryable` 为 false）；只读身份与诊断命令可用，其余命令同样被拒绝。
 
 ### VER-PROFILE-006
 
@@ -107,6 +113,12 @@
 - Method: 检查 CLI 与 Web 对 `not_verified` 的呈现。
 - covers: `REQ-PROFILE-007`
 - Pass condition: `not_verified` 不被呈现为 `unsupported`，且两者文案可区分。
+
+### VER-PROFILE-008
+
+- Method: 构造四类目标——证据完整且与镜像一致、证据完整但与镜像不一致、证据部分缺失（缺少一条角色证据）、证据互相冲突（同一角色出现两个不一致的身份结论）——各读取一次 `hardware.compatibility`。
+- covers: `REQ-PROFILE-008`
+- Pass condition: 四类目标依次得到 `match`、`mismatch`、`not_verified`、`not_verified`。
 
 ## Related ADRs
 

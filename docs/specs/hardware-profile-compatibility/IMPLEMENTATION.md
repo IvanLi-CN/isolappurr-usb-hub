@@ -10,7 +10,7 @@
 
 ## Implementation Coverage
 
-- `REQ-PROFILE-001` / `REQ-PROFILE-005` / `REQ-PROFILE-007`: 现状参考实现位于分支 `th/tps-fusb-firmware-discovery` 的 `crates/isolapurr-firmware-core/src/hardware_discovery.rs` 与 `src/bin/firmware_main/safe_mismatch_console.inc`，未合入 `main`，不构成已实现证据。
+- `REQ-PROFILE-001` / `REQ-PROFILE-005` / `REQ-PROFILE-007` / `REQ-PROFILE-008`: 现状参考实现位于分支 `th/tps-fusb-firmware-discovery` 的 `crates/isolapurr-firmware-core/src/hardware_discovery.rs` 与 `src/bin/firmware_main/safe_mismatch_console.inc`，未合入 `main`，不构成已实现证据。
 
 ## Reference Inputs
 

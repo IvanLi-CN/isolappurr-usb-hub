@@ -29,6 +29,6 @@ Two independent grounds support this. First, EPR is a TCPM concern: the PHY tran
 ## Alternatives considered
 
 - **Keep FUSB302B** (`tps-fusb`): rejected — 21 V functional VBUS limit and no way to signal a PD revision above 2.0.
-- **HUSB311C**: marked PD 3.1 in Hynetek's selection table, but available only as WLCSP-9B, so it is not footprint-compatible; its own datasheet revision still claims PD 3.0.
+- **HUSB311C**: marked PD 3.1 in Hynetek's selection table, but available only as WLCSP-9B so it is not footprint-compatible, and its own datasheet (Rev 1.4) still reads "Supported PD 3.0 except Fast Role Swap Function and Chunked Message" with a 100 W cap — the same vendor-level inconsistency as HUSB311.
 - **HUSB238A / HUSB239 / HUSB251**: EPR-capable, but they are sink controllers with built-in policy. Adopting one moves negotiation out of the MCU and rewrites the firmware architecture; none is compatible with the current footprint.
 - **WCH CH224Q** (the `tps-sw` input part): vendor-claims PD3.2 EPR and a 28 V request level, so it needs no custom EPR work. Rejected because it is an autonomous sink controller — it owns negotiation and exposes only status and level registers, not a TCPM/PD-message interface — which abandons the MCU-as-TCPM architecture this variant is built on, and it is a different package and pinout.
