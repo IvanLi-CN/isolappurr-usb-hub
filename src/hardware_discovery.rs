@@ -88,15 +88,24 @@ where
 }
 
 /// Read only the four fixed positive vectors required by HardwareDiscoveryV1.
+///
+/// U17 is the one location whose bus depends on the board: `tps-sw` wires the
+/// INA226 onto the system bus (`I2C1`) while `tps-fusb` and `tps-husb` place it
+/// on `I2C0`. The probe reads the bus its own population is wired to, because a
+/// read on the other bus can only ever report a populated location as absent.
 pub async fn probe_topology<I2C0, I2C1>(i2c0: &mut I2C0, i2c1: &mut I2C1) -> HardwareDiscoveryV1
 where
     I2C0: I2c,
     I2C1: I2c,
 {
+    #[cfg(feature = "board_tps_sw")]
+    let u17_ina226 = probe_ina226(i2c1).await;
+    #[cfg(not(feature = "board_tps_sw"))]
+    let u17_ina226 = probe_ina226(i2c0).await;
     HardwareDiscoveryV1 {
         u10_fusb: probe_fusb(i2c0).await,
         u10_husb311: probe_husb311(i2c0).await,
         u11_fusb: probe_fusb(i2c1).await,
-        u17_ina226: probe_ina226(i2c1).await,
+        u17_ina226,
     }
 }

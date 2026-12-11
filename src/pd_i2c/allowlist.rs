@@ -2,6 +2,8 @@ use embedded_hal::i2c::{ErrorKind, ErrorType};
 use embedded_hal_async::i2c::{I2c, Operation};
 use isolapurr_firmware_core::hardware_discovery::{FUSB302_ADDRESS_7BIT, HUSB311_ADDRESS_7BIT};
 
+use crate::telemetry::hardware::{INA226_U13_ADDR_7BIT, INA226_U17_ADDR_7BIT};
+
 use super::SW2303_ADDR_7BIT;
 
 pub const FUSB302_ADDR_7BIT: u8 = fusb302::DEFAULT_ADDRESS;
@@ -54,7 +56,15 @@ pub struct I2cAllowlist<I2C> {
 }
 
 fn ensure_allowed_address<E>(address: u8) -> Result<(), I2cAllowlistError<E>> {
-    if address == SW2303_ADDR_7BIT || address == FUSB302_ADDR_7BIT || address == HUSB311_ADDR_7BIT {
+    // U17 is populated on this bus by `tps-fusb` and `tps-husb`, so profile
+    // discovery must be able to read its identity here. Only the read-only
+    // discovery probe uses these two INA226 addresses on I2C0.
+    if address == SW2303_ADDR_7BIT
+        || address == FUSB302_ADDR_7BIT
+        || address == HUSB311_ADDR_7BIT
+        || address == INA226_U17_ADDR_7BIT
+        || address == INA226_U13_ADDR_7BIT
+    {
         Ok(())
     } else {
         Err(I2cAllowlistError::NotAllowedAddress(address))

@@ -291,3 +291,101 @@ where
             .map_err(|_| DriverTxError::HardReset)
     }
 }
+
+/// `usbpd` driver over the HUSB311 sink TCPC (`tps-husb` U10).
+///
+/// The HUSB311 is a pure PHY: it carries messages the TCPM constructs. This
+/// adapter therefore owns no policy. It maps the shared `usbpd` driver
+/// contract onto the typed `husb311` driver and keeps the VBUS comparator
+/// observation that decides when the input path may close.
+pub struct Husb311UsbpdDriver<I2C> {
+    phy: husb311::Husb311<I2C>,
+    vbus_present: bool,
+}
+
+impl<I2C> Husb311UsbpdDriver<I2C>
+where
+    I2C: embedded_hal_async::i2c::I2c,
+{
+    pub fn new(phy: husb311::Husb311<I2C>) -> Self {
+        Self {
+            phy,
+            vbus_present: false,
+        }
+    }
+
+    /// Sample the VBUS-present comparator. The part exposes no VBUS ADC, so
+    /// this is the only voltage fact it can report.
+    async fn vbus_present(&mut self) -> bool {
+        match self.phy.power_status().await {
+            Ok(status) => status.vbus_present(),
+            Err(_) => false,
+        }
+    }
+}
+
+impl<I2C> Driver for Husb311UsbpdDriver<I2C>
+where
+    I2C: embedded_hal_async::i2c::I2c,
+{
+    const HAS_AUTO_GOOD_CRC: bool = true;
+    const HAS_AUTO_RETRY: bool = true;
+
+    async fn wait_for_vbus(&mut self) {
+        if self.vbus_present {
+            return;
+        }
+        loop {
+            if self.vbus_present().await {
+                self.vbus_present = true;
+                info!("tps-husb U10 VBUS present comparator asserted");
+                set_sink_status(SinkStatus::Detached);
+                return;
+            }
+            Timer::after_millis(10).await;
+        }
+    }
+
+    async fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, DriverRxError> {
+        loop {
+            match self.phy.receive().await {
+                Ok(Some(packet)) => {
+                    let header = packet.header().to_le_bytes();
+                    let payload = packet.payload();
+                    if 2 + payload.len() > buffer.len() {
+                        return Err(DriverRxError::Discarded);
+                    }
+                    buffer[..2].copy_from_slice(&header);
+                    buffer[2..2 + payload.len()].copy_from_slice(payload);
+                    info!("tps-husb U10 PD packet header={=u16:04x}", packet.header());
+                    return Ok(2 + payload.len());
+                }
+                Ok(None) => Timer::after_millis(2).await,
+                Err(_) => {
+                    set_sink_status(SinkStatus::Fault);
+                    return Err(DriverRxError::Discarded);
+                }
+            }
+        }
+    }
+
+    async fn transmit(&mut self, data: &[u8]) -> Result<(), DriverTxError> {
+        if data.len() < 2 {
+            return Err(DriverTxError::Discarded);
+        }
+        let header = u16::from_le_bytes([data[0], data[1]]);
+        let packet = husb311::PdPacket::new(husb311::FrameType::Sop, header, &data[2..])
+            .map_err(|_| DriverTxError::Discarded)?;
+        self.phy
+            .transmit(&packet)
+            .await
+            .map_err(|_| DriverTxError::Discarded)
+    }
+
+    async fn transmit_hard_reset(&mut self) -> Result<(), DriverTxError> {
+        self.phy
+            .hard_reset()
+            .await
+            .map_err(|_| DriverTxError::HardReset)
+    }
+}

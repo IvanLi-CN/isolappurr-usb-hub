@@ -231,4 +231,8 @@ async fn main(_spawner: Spawner) {
     {
         include!("firmware_main/fusb_runtime.inc")
     }
+    #[cfg(feature = "board_tps_husb")]
+    {
+        include!("firmware_main/husb_runtime.inc")
+    }
 }

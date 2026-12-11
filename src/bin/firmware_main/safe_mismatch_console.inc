@@ -127,3 +127,60 @@ async fn fusb_input_runtime_task(
         );
     }
 }
+
+/// Run the `tps-husb` U10 HUSB311 sink TCPC independently of boot diagnostics.
+///
+/// The HUSB311 is a pure PHY, so the MCU owns the PD policy: this task
+/// configures the sink termination, enables the SOP receive path, and hands
+/// the port to the shared `usbpd` sink policy engine. A protocol or I2C fault
+/// must end this task with the input path disabled, never take down the task
+/// that exposes the physical board identity.
+#[cfg(feature = "board_tps_husb")]
+#[embassy_executor::task]
+async fn husb311_input_runtime_task(
+    i2c: I2cAllowlist<I2c<'static, esp_hal::Async>>,
+    vin_en: Output<'static>,
+    vin_sel: Output<'static>,
+) {
+    let mut phy = husb311::Husb311::new(i2c);
+    if let Err(error) = phy.init().await {
+        defmt::warn!(
+            "tps-husb U10 TCPC init failed: {:?}",
+            defmt::Debug2Format(&error)
+        );
+        return;
+    }
+    if let Err(error) = phy.set_role_control(husb311::RoleControl::SINK).await {
+        defmt::warn!(
+            "tps-husb U10 sink termination failed: {:?}",
+            defmt::Debug2Format(&error)
+        );
+        return;
+    }
+    let receive = husb311::ReceiveSopMask {
+        sop: true,
+        hard_reset: true,
+        ..husb311::ReceiveSopMask::NONE
+    };
+    if let Err(error) = phy.set_receive_detect(receive).await {
+        defmt::warn!(
+            "tps-husb U10 receive enable failed: {:?}",
+            defmt::Debug2Format(&error)
+        );
+        return;
+    }
+
+    let driver = isolapurr_usb_hub::pd_i2c::usbpd_adapter::Husb311UsbpdDriver::new(phy);
+    let dpm = isolapurr_usb_hub::pd_i2c::usbpd_adapter::FixedNineVoltSinkDpm::new(vin_en, vin_sel);
+    let mut sink: usbpd::sink::policy_engine::Sink<
+        _,
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::EmbassyUsbPdTimer,
+        _,
+    > = usbpd::sink::policy_engine::Sink::new(driver, dpm);
+    if let Err(error) = sink.run().await {
+        defmt::warn!(
+            "tps-husb U10 sink policy stopped: {:?}",
+            defmt::Debug2Format(&error)
+        );
+    }
+}
