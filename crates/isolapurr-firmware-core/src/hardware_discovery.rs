@@ -242,8 +242,12 @@ impl HardwareDiscoveryV1 {
         // `tps-husb`: the HUSB311 input TCPC on U10 with the FUSB302B source
         // PHY on U11.
         let anchor_husb = self.u10_husb311.positive() && self.u11_fusb.positive();
-        // `tps-sw`: the input-port INA226, the only anchor this board answers.
-        let anchor_sw = self.u17_ina226.positive();
+        // `tps-sw`: U17 alone is not an anchor, because all three variants
+        // populate an INA226 at U17. The profile is only admitted when U17
+        // answers and U10 carries neither a FUSB302B nor a HUSB311, which is
+        // what separates the autonomous CH224Q input from the typed inputs.
+        let anchor_sw =
+            self.u17_ina226.positive() && !self.u10_fusb.positive() && !self.u10_husb311.positive();
         match (anchor_fusb, anchor_husb, anchor_sw) {
             (true, false, false) => DiscoveryState::Verified(HardwareProfile::TpsFusb),
             (false, true, false) => DiscoveryState::Verified(HardwareProfile::TpsHusb),

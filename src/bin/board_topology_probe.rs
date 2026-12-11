@@ -164,10 +164,30 @@ async fn main(_spawner: Spawner) {
     let mut rx = [0u8; 64];
     let mut next_emit = embassy_time::Instant::now();
     loop {
-        let _ = usb.write(body.as_bytes());
-        let _ = usb.write(b"\n");
-        let _ = usb.flush_tx();
-        delay.delay_millis(100);
+        // Idle beacon: keeps the probe addressable without a host request.
+        if embassy_time::Instant::now() >= next_emit {
+            let _ = usb.write(body.as_bytes());
+            let _ = usb.flush_tx();
+            next_emit = embassy_time::Instant::now() + EmbassyDuration::from_millis(100);
+        }
+        let n =
+            match embassy_time::with_timeout(EmbassyDuration::from_millis(100), usb.read(&mut rx))
+                .await
+            {
+                Ok(Ok(n)) => n,
+                _ => 0,
+            };
+        for byte in &rx[..n] {
+            if *byte == b'\n' {
+                if line.contains("\"method\":\"info\"") {
+                    let _ = usb.write(reply.as_bytes());
+                    let _ = usb.flush_tx();
+                }
+                line.clear();
+            } else if line.len() < line.capacity() {
+                let _ = line.push(*byte as char);
+            }
+        }
     }
 }
 
