@@ -1117,7 +1117,6 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "husb311"
 version = "0.1.0"
-source = "git+https://github.com/IvanLi-CN/husb311-rs?rev=29f0fd9133c53c09c6e07645d374572b9e343f6b#29f0fd9133c53c09c6e07645d374572b9e343f6b"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
