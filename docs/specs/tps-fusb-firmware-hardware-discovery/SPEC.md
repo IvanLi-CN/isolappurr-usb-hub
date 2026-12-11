@@ -18,8 +18,8 @@ path.
 
 Web, `isolapurr`, and `isolapurr-devd` must select an artifact from the same
 physical-discovery result. Normal running firmware is the preferred evidence
-source; a RAM-only probe is the recovery fallback when normal communication is
-not usable.
+source; a topology probe app, flashed over the running image, is the recovery
+fallback when normal communication is not usable.
 
 ## Constraints
 
@@ -124,22 +124,30 @@ The required positive topology anchors are:
 | Candidate profile | Required positive anchors | Explicit exclusions |
 | --- | --- | --- |
 | `tps-fusb` | U10 FUSB302B family ID at I2C0 `0x22` and U11 FUSB302B family ID at I2C1 `0x22`; both IDs must satisfy the documented `0x9x` family encoding and be stable across repeated reads | A single FUSB response, a reset/configure operation, or an inferred missing device is insufficient. |
-| `tps-sw` | U17 INA226 at I2C1 `0x41`, with both read-only manufacturer ID and die ID equal to the production HIL baseline (`0x5449`, `0x2260`) across repeated reads | SW2303 is excluded because it is unpowered in `BootSafety`. CH224Q is excluded from the initial predicate because it has no immutable ID and can share the FUSB address. |
+| `tps-sw` | U17 INA226 at I2C1 `0x41`, with both read-only manufacturer ID and die ID equal to the production HIL baseline (`0x5449`, `0x2260`) across repeated reads, **and** no FUSB302B or HUSB311 identity at U10 | U17 alone is excluded as an anchor because `tps-fusb` and `tps-husb` also populate an INA226 at U17; the untyped U10 is what separates the autonomous CH224Q input. SW2303 is excluded because it is unpowered in `BootSafety`. CH224Q is excluded from the initial predicate because it has no immutable ID and can share the FUSB address. |
 | `tps-husb` | U10 HUSB311 at I2C0 `0x4E`, with both read-only identity registers equal to the production values (`VENDOR_ID` `0x2E99`, `PRODUCT_ID` `0x0311`) across repeated reads, plus the U11 FUSB302B family ID at I2C1 `0x22` | The `VENDOR_ID` low byte `0x99` is never used alone or as a high nibble: it lies inside the FUSB302B family range. A HUSB311 identity without the U11 FUSB302B anchor is an incomplete vector. |
 
-The U17 INA226 is powered from 3.3 V on both boards but is placed on different
-buses. Its exact two-register signature at I2C1 is a positive, location-bound
-`tps-sw` anchor. The detector may record CH224Q state as diagnostic evidence
-after a later non-mutating contract exists, but it cannot promote a result from
-`unknown` to `verified`.
+The U17 INA226 is powered from 3.3 V on all three boards but is placed on
+different buses: I2C1 on `tps-sw`, I2C0 on `tps-fusb` and `tps-husb`. Reading it
+at `0x41` is therefore evidence about a populated location, not about a
+profile. Only the combination of a positive U17 signature with a U10 that
+answers to neither typed input controller resolves `tps-sw`. The detector may
+record CH224Q state as diagnostic evidence after a later non-mutating contract
+exists, but it cannot promote a result from `unknown` to `verified`.
 
 Decision rules:
 
 1. Complete FUSB302B pair vector only: `Verified(tps-fusb)`.
 2. Complete HUSB311 input plus FUSB302B output vector only: `Verified(tps-husb)`.
-3. Complete INA U17/I2C1 vector only: `Verified(tps-sw)`.
-4. More than one complete vector: `Conflicting`.
+3. Positive INA U17 vector and no U10 typed-input identity: `Verified(tps-sw)`.
+4. Conflicting typed identities at U10 (both FUSB302B and HUSB311): `Conflicting`.
 5. Every other result: `Unknown`.
+
+The probe reads U17 on I2C0 only, because that is where the `tps-fusb` and
+`tps-husb` populations place it. On a `tps-sw` board U17 lives on I2C1 and the
+probe reports it `absent`; a probe-only run therefore cannot resolve `tps-sw`,
+and reports `unknown` rather than guessing. The `tps-sw` image owns the I2C1
+allowlist and produces the positive declaration.
 
 Every register selection/read is retried with bounded timeouts. The raw
 observations, error kind, retry count, and evidence schema are retained in the
@@ -276,8 +284,8 @@ All flash surfaces share this algorithm:
 3. Select only an artifact whose compatibility declaration contains that
    detected profile. Also preserve the existing device ID/MAC confirmation.
 4. If normal `info` is absent, legacy, malformed, unverified, or unavailable,
-   run the RAM-only recovery probe on the selected target. A secure or disabled
-   download path that cannot run the probe fails closed.
+   flash the topology probe app on the selected target and read its descriptor.
+   A secure or disabled download path that cannot run the probe fails closed.
 5. Flash exactly one matching artifact, reset/reopen the selected transport,
    and re-request `info`. Success requires a verified `Match` for the artifact
    just written.
@@ -303,8 +311,8 @@ from multi-profile flashing.
   are valid, then every profile reports `Verified(tps-husb)`; a lone `0x99`
   byte never produces `Verified(tps-fusb)`.
 - Given a wrong image, unknown evidence, conflicting evidence, an I2C failure,
-  or a failed RAM probe, when boot or preflight completes, then TPS, VBUS gate,
-  input PMOS active enhancement, USB-A power, USB data paths, and
+  or a failed topology probe, when boot or preflight completes, then TPS, VBUS
+  gate, input PMOS active enhancement, USB-A power, USB data paths, and
   profile-specific PD remain disabled and the diagnostic result is available
   through USB JSONL.
 - Given either board in reset, download mode, brownout, or watchdog restart,

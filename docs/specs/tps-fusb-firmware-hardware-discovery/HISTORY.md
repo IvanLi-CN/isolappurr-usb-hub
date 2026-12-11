@@ -33,7 +33,15 @@ they create a firmware-visible interface.
 
 ## Recovery Decision
 
-Normal firmware `info` is the first compatibility source. RAM-only execution
-is retained only for download-mode, blank, legacy, non-responsive, or
-untrusted runtime cases, and it fails closed when download access is not
+Normal firmware `info` is the first compatibility source. Topology-probe
+execution is retained only for download-mode, blank, legacy, non-responsive,
+or untrusted runtime cases, and it fails closed when download access is not
 available.
+
+The probe is a flash app, not a RAM image. A RAM-only load cannot reach the
+ESP32-S3 IRAM through the ROM mem-write path: the probe ELF links its segments
+into IRAM, so `espflash flash --ram` times out on `MemData` while the flasher
+stub, which runs from DRAM, loads fine. The preflight therefore writes the
+probe over the running image, reads its descriptor, and only then admits the
+target artifact. A refused target leaves the device on the probe until the
+next successful write.

@@ -1,5 +1,7 @@
 use super::*;
 
+// Topology probe preflight: flash the probe app, then read the discovery
+// descriptor it prints. The probe is topology-only and never touches a power path.
 pub(super) fn parse_output(raw_output: &str) -> anyhow::Result<Value> {
     for line in raw_output.lines() {
         let trimmed = line.trim();
@@ -24,7 +26,7 @@ pub(super) fn parse_output(raw_output: &str) -> anyhow::Result<Value> {
         }
     }
     Err(anyhow!(
-        "RAM topology probe did not return a physical discovery descriptor"
+        "topology probe did not return a physical discovery descriptor"
     ))
 }
 
@@ -38,30 +40,42 @@ fn run_now(port_path: &str) -> anyhow::Result<Value> {
         .arg("esp32s3")
         .arg("--port")
         .arg(port_path)
-        .arg("--no-stub")
-        .arg("--ram")
         .arg(&probe_path)
         .output()
-        .with_context(|| format!("start RAM topology probe for {port_path}"))?;
+        .with_context(|| format!("flash topology probe for {port_path}"))?;
     let command_log = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     if !output.status.success() {
-        return Err(anyhow!("RAM topology probe failed: {command_log}"));
+        return Err(anyhow!("topology probe failed: {command_log}"));
     }
 
-    let mut port = serialport::new(port_path, SERIAL_BAUD)
-        .timeout(Duration::from_millis(100))
-        .open()
-        .with_context(|| format!("open probe output port {port_path}"))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The flash resets the chip, so the port re-enumerates: wait for it to come
+    // back, then tolerate transient read errors until the descriptor arrives.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut port: Option<Box<dyn serialport::SerialPort>> = None;
     let mut raw = String::new();
     let mut buf = [0_u8; 256];
     use std::io::Read as _;
     while Instant::now() < deadline {
-        match port.read(&mut buf) {
+        if port.is_none() {
+            match serialport::new(port_path, SERIAL_BAUD)
+                .timeout(Duration::from_millis(100))
+                .open()
+            {
+                Ok(opened) => port = Some(opened),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            }
+        }
+        let Some(active) = port.as_mut() else {
+            continue;
+        };
+        match active.read(&mut buf) {
             Ok(0) => {}
             Ok(n) => {
                 raw.push_str(&String::from_utf8_lossy(&buf[..n]));
@@ -70,13 +84,15 @@ fn run_now(port_path: &str) -> anyhow::Result<Value> {
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(err) => return Err(err).context("read RAM topology probe output"),
+            Err(_) => {
+                // Re-enumeration mid-read: drop the handle and reopen.
+                port = None;
+                std::thread::sleep(Duration::from_millis(200));
+            }
         }
     }
     parse_output(&raw).with_context(|| {
-        format!(
-            "RAM topology probe timed out after espflash completed; command output: {command_log}"
-        )
+        format!("topology probe timed out after espflash completed; command output: {command_log}")
     })
 }
 
@@ -85,7 +101,7 @@ pub(super) async fn run(state: &AppState, port_path: &str) -> anyhow::Result<Val
     let port_path = port_path.to_string();
     tokio::task::spawn_blocking(move || run_now(&port_path))
         .await
-        .context("RAM topology probe worker join")?
+        .context("topology probe worker join")?
 }
 
 #[cfg(test)]

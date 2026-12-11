@@ -6,12 +6,9 @@ fn main() {
     // scoped directives so the recovery probe gets its all-RAM linker script
     // while the application keeps the standard script ordering.
     println!("cargo:rustc-link-arg-bin=isolapurr-usb-hub=-Tlinkall.x");
-    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    println!(
-        "cargo:rustc-link-arg-bin=board-topology-probe=-T{}/ld/ram_probe.x",
-        std::path::Path::new(&manifest_dir).display()
-    );
-    println!("cargo:rerun-if-changed=ld/ram_probe.x");
+    // The probe is a flash app, so it uses the same flash layout as the
+    // application; the old RAM-only layout kept its segments out of flash.
+    println!("cargo:rustc-link-arg-bin=board-topology-probe=-Tlinkall.x");
 
     // Re-run when local metadata changes.
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {

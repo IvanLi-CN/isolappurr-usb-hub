@@ -115,10 +115,12 @@ available. No hardware marker is used at any stage.
    the generator, bundle builder, Rust structs, TypeScript parser, fixture
    catalog, and schema validation tests.
 3. Centralize Local USB preflight in `tools/isolapurr-host`: normal `info`
-   first, RAM-only probe only as fallback, profile-compatible artifact lookup,
-   then identity validation and flash. The fallback invokes `espflash flash
-   --ram --no-stub` only when `ISOLAPURR_BOARD_TOPOLOGY_PROBE` names the
-   separately built probe ELF; an absent probe is a hard no-write failure.
+   first, topology probe app only as fallback, profile-compatible artifact
+   lookup, then identity validation and flash. The fallback flashes the
+   separately built probe ELF with a normal `espflash flash` only when
+   `ISOLAPURR_BOARD_TOPOLOGY_PROBE` names it; an absent probe is a hard
+   no-write failure. The probe is a flash app, so a refused target leaves the
+   device on the probe until the next successful write.
 4. Run post-flash revalidation for normal and recovery operations. A write is
    not reported as a compatible update until the re-opened firmware reports a
    verified match.

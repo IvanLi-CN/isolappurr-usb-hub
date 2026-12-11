@@ -3,12 +3,13 @@
 
 use core::fmt::Write as _;
 
+use embassy_executor::Spawner;
+use embassy_time::{Duration as EmbassyDuration, Timer};
 use embedded_hal_async::i2c::I2c as AsyncI2c;
 use esp_hal::clock::CpuClock;
-use esp_hal::delay::Delay;
 use esp_hal::gpio::{Flex, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
-use esp_hal::time::{Duration, Rate};
+use esp_hal::time::{Duration as HalDuration, Rate};
 use esp_hal::usb_serial_jtag::UsbSerialJtag;
 use fusb302::Fusb302;
 use husb311::Husb311;
@@ -23,8 +24,8 @@ use {esp_backtrace as _, esp_println as _};
 esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Adapt the blocking I2C peripheral to the async driver traits used by the
-/// typed FUSB302, HUSB311, and INA226 crates. Each operation completes synchronously;
-/// this avoids requiring an RTOS scheduler in the RAM-only probe image.
+/// typed FUSB302, HUSB311, and INA226 crates. Each operation completes
+/// synchronously, so the probe never needs an I2C interrupt handler.
 struct BlockingAsyncI2c<I2C>(I2C);
 
 impl<I2C> embedded_hal_async::i2c::ErrorType for BlockingAsyncI2c<I2C>
@@ -47,15 +48,18 @@ where
     }
 }
 
-#[esp_hal::main]
-fn main() -> ! {
-    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
+#[esp_rtos::main]
+async fn main(_spawner: Spawner) {
+    let config = esp_hal::Config::default()
+        .with_cpu_clock(CpuClock::max())
+        .with_psram(esp_hal::psram::PsramConfig::default());
     let peripherals = esp_hal::init(config);
-    let delay = Delay::new();
+    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
+    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
+    let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timg0.timer0);
+
     let mut usb = UsbSerialJtag::new(peripherals.USB_DEVICE);
-    // Keep the first observable event before I2C so a host can distinguish a
-    // loader/startup failure from a topology transaction failure.
-    esp_println::println!("PROBE_START");
     let _ = usb.write(b"PROBE_START\n");
     let _ = usb.flush_tx();
 
@@ -80,7 +84,7 @@ fn main() -> ! {
         peripherals.I2C0,
         I2cConfig::default()
             .with_frequency(Rate::from_khz(400))
-            .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(20))),
+            .with_software_timeout(SoftwareTimeout::Transaction(HalDuration::from_millis(20))),
     )
     .unwrap()
     .with_sda(peripherals.GPIO39)
@@ -89,50 +93,45 @@ fn main() -> ! {
         peripherals.I2C1,
         I2cConfig::default()
             .with_frequency(Rate::from_khz(400))
-            .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(20))),
+            .with_software_timeout(SoftwareTimeout::Transaction(HalDuration::from_millis(20))),
     )
     .unwrap()
     .with_sda(peripherals.GPIO8)
     .with_scl(peripherals.GPIO9);
     let mut i2c0 = BlockingAsyncI2c(i2c0);
     let mut i2c1 = BlockingAsyncI2c(i2c1);
-    let observed = embassy_futures::block_on(async {
-        HardwareDiscoveryV1 {
-            u10_fusb: fusb_id(&mut i2c0).await,
-            u10_husb311: husb_id(&mut i2c0).await,
-            u11_fusb: fusb_id(&mut i2c1).await,
-            u17_ina226: ina_id(&mut i2c1).await,
-        }
-    });
+
+    // U17 sits on I2C0 (`SDA2/SCL2`) in the `tps-fusb` and `tps-husb`
+    // populations. It is read there only; `tps-sw` places it on I2C1, where it
+    // reports absent and the untyped-U10 anchor still separates that board.
+    let observed = HardwareDiscoveryV1 {
+        u10_fusb: fusb_id(&mut i2c0).await,
+        u10_husb311: husb_id(&mut i2c0).await,
+        u11_fusb: fusb_id(&mut i2c1).await,
+        u17_ina226: ina_id(&mut i2c0).await,
+    };
     let state = observed.classify();
-    esp_println::println!(
-        "PROBE_I2C_DONE {} {} {} {}",
-        observed.u10_fusb.positive(),
-        observed.u11_fusb.positive(),
-        observed.u17_ina226.positive(),
-        observed.u10_husb311.positive()
-    );
-    let mut body = heapless::String::<768>::new();
+    let mut discovery = heapless::String::<768>::new();
     let _ = write!(
-        body,
-        "{{\"boardTopologyProbe\":true,\"hardware\":{{\"schema\":1,\"compiledProfile\":null,\"discovery\":{{\"state\":\"{}\",\"detectedProfile\":",
-        state.as_str(),
+        discovery,
+        "{{\"state\":\"{}\",\"detectedProfile\":",
+        state.as_str()
     );
     match state.detected_profile() {
         Some(profile) => {
-            let _ = write!(body, "\"{}\"", profile.as_str());
+            let _ = write!(discovery, "\"{}\"", profile.as_str());
         }
         None => {
-            let _ = body.push_str("null");
+            let _ = discovery.push_str("null");
         }
     }
-    let _ = body.push_str(",\"evidence\":[");
+    let _ = discovery.push_str(",\"evidence\":[");
     for (index, item) in observed.evidence().iter().enumerate() {
         if index > 0 {
-            let _ = body.push(',');
+            let _ = discovery.push(',');
         }
         let _ = write!(
-            body,
+            discovery,
             "{{\"location\":\"{}\",\"address\":\"0x{:02x}\",\"result\":\"{}\",\"stableReads\":{}}}",
             item.location,
             item.address_7bit,
@@ -140,9 +139,30 @@ fn main() -> ! {
             item.stable_reads
         );
     }
-    let _ = body.push_str(
-        "]},\"compatibility\":\"not_verified\",\"hardwareCapabilities\":{},\"firmwareCapabilities\":{\"safeDiagnostics\":true}}",
+    let _ = discovery.push_str("]}");
+
+    // The probe answers `info` so a host preflight can keep addressing it after
+    // it has been written over the running image. `compiledProfile` is null:
+    // the probe is not a build of any profile, so it must not claim one.
+    let mut reply = heapless::String::<1024>::new();
+    let _ = write!(
+        reply,
+        "{{\"id\":\"probe\",\"ok\":true,\"result\":{{\"diagnostics\":true,\"device\":{{\"device_id\":\"probe\",\"variant\":\"board-topology-probe\",\"firmware\":{{\"name\":\"board-topology-probe\",\"version\":\"0.1.0\"}},\"hardware\":{{\"schema\":1,\"compiledProfile\":null,\"discovery\":{},\"compatibility\":\"not_verified\",\"hardwareCapabilities\":{{}},\"firmwareCapabilities\":{{\"safeDiagnostics\":true}}}}}}}}}}\n",
+        discovery.as_str()
     );
+
+    let mut body = heapless::String::<1100>::new();
+    let _ = write!(
+        body,
+        "{{\"boardTopologyProbe\":true,\"hardware\":{{\"schema\":1,\"compiledProfile\":null,\"discovery\":{},\"compatibility\":\"not_verified\",\"hardwareCapabilities\":{{}},\"firmwareCapabilities\":{{\"safeDiagnostics\":true}}}}}}\n",
+        discovery.as_str()
+    );
+
+    let mut usb = usb.into_async();
+    use embedded_io_async::Read as _;
+    let mut line = heapless::String::<256>::new();
+    let mut rx = [0u8; 64];
+    let mut next_emit = embassy_time::Instant::now();
     loop {
         let _ = usb.write(body.as_bytes());
         let _ = usb.write(b"\n");

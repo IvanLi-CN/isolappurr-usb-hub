@@ -578,9 +578,9 @@ async fn run_flash_request(
             }
             validate_artifact_hardware_compatibility(artifact, &identity)?;
         } else {
-            let probe = ram_probe::run(state, &port_path).await?;
+            let probe = topology_probe::run(state, &port_path).await?;
             validate_artifact_hardware_compatibility(artifact, &probe)
-                .context("RAM-only topology probe did not match the selected artifact")?;
+                .context("topology probe did not match the selected artifact")?;
         }
     } else {
         let expected_identity = req
@@ -734,9 +734,9 @@ async fn run_bundled_flash_request(
             }
             validate_artifact_hardware_compatibility(artifact, &identity)?;
         } else {
-            let probe = ram_probe::run(state, &port_path).await?;
+            let probe = topology_probe::run(state, &port_path).await?;
             validate_artifact_hardware_compatibility(artifact, &probe)
-                .context("RAM-only topology probe did not match the selected artifact")?;
+                .context("topology probe did not match the selected artifact")?;
         }
     } else {
         let expected_identity = req

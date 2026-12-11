@@ -530,7 +530,37 @@ mod tests {
     }
 
     #[test]
-    fn simultaneous_positive_vectors_are_conflicting() {
+    fn contradictory_input_identities_are_conflicting() {
+        // U10 cannot be both a FUSB302B and a HUSB311. Any board answering to
+        // both typed inputs is never resolved into a profile.
+        assert_eq!(
+            HardwareDiscoveryV1 {
+                u10_fusb: FUSB,
+                u10_husb311: HUSB,
+                u11_fusb: FUSB,
+                ..HardwareDiscoveryV1::default()
+            }
+            .classify(),
+            DiscoveryState::Conflicting
+        );
+    }
+
+    #[test]
+    fn tps_sw_anchor_requires_an_untyped_input() {
+        // Every variant populates an INA226 at U17, so U17 alone must not
+        // resolve a profile. The tps-husb population is the case that used to
+        // collide: HUSB311 plus INA226 is `tps-husb`, not a contradiction.
+        assert_eq!(
+            HardwareDiscoveryV1 {
+                u10_husb311: HUSB,
+                u11_fusb: FUSB,
+                u17_ina226: INA,
+                ..HardwareDiscoveryV1::default()
+            }
+            .classify(),
+            DiscoveryState::Verified(HardwareProfile::TpsHusb)
+        );
+        // The same holds for the FUSB302B pair on tps-fusb.
         assert_eq!(
             HardwareDiscoveryV1 {
                 u10_fusb: FUSB,
@@ -539,7 +569,16 @@ mod tests {
                 ..HardwareDiscoveryV1::default()
             }
             .classify(),
-            DiscoveryState::Conflicting
+            DiscoveryState::Verified(HardwareProfile::TpsFusb)
+        );
+        // Only an untyped U10 admits tps-sw.
+        assert_eq!(
+            HardwareDiscoveryV1 {
+                u17_ina226: INA,
+                ..HardwareDiscoveryV1::default()
+            }
+            .classify(),
+            DiscoveryState::Verified(HardwareProfile::TpsSw)
         );
     }
 

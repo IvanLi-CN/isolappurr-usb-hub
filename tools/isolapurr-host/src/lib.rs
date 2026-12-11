@@ -428,8 +428,8 @@ include!("lib/ipc.rs");
 mod board_info;
 include!("lib/http_bridge.rs");
 
-#[path = "lib/ram_probe.rs"]
-mod ram_probe;
+#[path = "lib/topology_probe.rs"]
+mod topology_probe;
 include!("lib/device_io.rs");
 include!("lib/storage_catalog.rs");
 
