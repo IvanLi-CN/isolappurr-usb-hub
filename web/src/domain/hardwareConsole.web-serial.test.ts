@@ -102,16 +102,13 @@ describe("WebSerialJsonlTransport probe deadlines", () => {
     expect(closeCalls).toBe(1);
 
     finishOpen?.();
-    await Promise.race([
-      lateClose,
-      Bun.sleep(250).then(() => {
-        throw new Error("Timed out waiting for late-opening port cleanup");
-      }),
-    ]);
+    // Await the cleanup signal the fake port already exposes. Racing a fixed
+    // sleep only guesses how long `open()` takes to settle on a loaded runner.
+    await lateClose;
 
     expect(closeCalls).toBe(2);
     expect(opened).toBe(false);
-  });
+  }, 8000);
 
   test("aborts a pending firmware request and ignores a late frame", async () => {
     let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
