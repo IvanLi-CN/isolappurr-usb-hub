@@ -5,7 +5,7 @@ DESKTOP_DIR := ROOT + "/desktop/src-tauri"
 HOST_TOOLS_MANIFEST := ROOT + "/tools/isolapurr-host/Cargo.toml"
 FIRMWARE_PROFILE := env_var_or_default("FIRMWARE_PROFILE", "board_tps_sw")
 FIRMWARE_TARGET_DIR := ROOT + "/target/" + FIRMWARE_PROFILE
-FIRMWARE_HARDWARE_PROFILE := if FIRMWARE_PROFILE == "board_tps_fusb" { "tps-fusb" } else { "tps-sw" }
+FIRMWARE_HARDWARE_PROFILE := if FIRMWARE_PROFILE == "board_tps_fusb" { "tps-fusb" } else if FIRMWARE_PROFILE == "board_tps_husb" { "tps-husb" } else { "tps-sw" }
 FIRMWARE_ELF := FIRMWARE_TARGET_DIR + "/xtensa-esp32s3-none-elf/release/isolapurr-usb-hub"
 FIRMWARE_BIN := FIRMWARE_TARGET_DIR + "/xtensa-esp32s3-none-elf/release/isolapurr-usb-hub.app.bin"
 
@@ -27,6 +27,7 @@ firmware-core-test:
 firmware-check:
 	just build-profile board_tps_sw
 	just build-profile board_tps_fusb
+	just build-profile board_tps_husb
 	just firmware-core-test
 	just host-tools-test
 
