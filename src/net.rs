@@ -768,30 +768,11 @@ async fn wifi_task(
             guard.mac = Some(mac);
         }
 
-        if matches!(controller.is_started(), Ok(true)) {
-            if let Err(err) = controller.stop_async().await {
-                warn!("Wi-Fi stop_async before reconfigure failed: {:?}", err);
-                match select(
-                    Timer::after(Duration::from_secs(2)),
-                    WIFI_APPLY_SIGNAL.wait(),
-                )
-                .await
-                {
-                    Either::First(()) => {}
-                    Either::Second(()) => active_credentials = crate::wifi_credentials_cache(),
-                }
-                continue;
-            }
-        }
-
-        let client_config = ModeConfig::Client(
-            ClientConfig::default()
-                .with_ssid(ssid.clone())
-                .with_password(password.clone()),
-        );
-
-        if let Err(err) = controller.set_config(&client_config) {
-            warn!("Wi-Fi set_config error: {:?}", err);
+        let (Ok(ssid_value), Ok(password_value)) = (
+            Ssid::try_from(ssid.as_str()),
+            Password::try_from(password.as_str()),
+        ) else {
+            warn!("Wi-Fi credentials are not accepted by the driver; ignoring them");
             {
                 let mut guard = state.lock().await;
                 guard.state = WifiConnectionState::Error;
