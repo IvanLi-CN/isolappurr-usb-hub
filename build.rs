@@ -9,6 +9,10 @@ fn main() {
     // The probe is a flash app, so it uses the same flash layout as the
     // application; the old RAM-only layout kept its segments out of flash.
     println!("cargo:rustc-link-arg-bin=board-topology-probe=-Tlinkall.x");
+    println!(
+        "cargo:rustc-link-arg-bin=board-topology-probe=-T{}/ld/boot_literals.x",
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
+    );
 
     // Re-run when local metadata changes.
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {

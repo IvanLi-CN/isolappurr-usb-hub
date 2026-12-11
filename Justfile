@@ -20,6 +20,11 @@ build:
 build-profile profile:
 	cargo build --release --target-dir target/{{profile}} --no-default-features --features net_http,{{profile}}
 
+# The probe ships as its own image and has its own linker arguments, so the
+# gate has to build it; otherwise its link errors only surface in CI.
+build-probe:
+	cargo build --release --target-dir target/board_topology_probe --bin board-topology-probe --no-default-features --features "board_tps_fusb,board_topology_probe"
+
 firmware-core-test:
 	@host="$(rustc +stable -vV | sed -n 's/^host: //p')"; \
 	cargo +stable test --manifest-path {{ROOT}}/crates/isolapurr-firmware-core/Cargo.toml --target "$host"
@@ -28,6 +33,7 @@ firmware-check:
 	just build-profile board_tps_sw
 	just build-profile board_tps_fusb
 	just build-profile board_tps_husb
+	just build-probe
 	just firmware-core-test
 	just host-tools-test
 
