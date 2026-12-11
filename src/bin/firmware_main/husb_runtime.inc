@@ -1,17 +1,21 @@
 {
-    let config = esp_hal::Config::default()
-        .with_cpu_clock(CpuClock::max())
-        .with_psram(esp_hal::psram::PsramConfig::default());
+    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
+    // One PSRAM instance owns the peripheral; the allocator registers the same
+    // mapped region, so the size report and the heap cannot disagree.
+    let psram = esp_hal::psram::Psram::new(
+        peripherals.PSRAM,
+        esp_hal::psram::PsramConfig::default(),
+    );
     #[cfg(feature = "net_http")]
     {
-        let (_, psram_size_bytes) = esp_hal::psram::psram_raw_parts(&peripherals.PSRAM);
+        let (_, psram_size_bytes) = psram.raw_parts();
         PSRAM_SIZE_BYTES.store(psram_size_bytes, Ordering::Release);
     }
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
-    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
+    esp_alloc::psram_allocator!(&psram);
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     info!(
         "boot: tps-husb profile={} (HUSB311 input TCPC + FUSB302 output PHY)",
         board_profile::COMPILED_PROFILE_NAME
@@ -88,19 +92,14 @@
     #[cfg(feature = "net_http")]
     {
         let usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
-        let _ = _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names));
+        _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names).unwrap());
     }
 
     // U11 remains electrically inert until the output-source task owns the
     // complete TPS/VBUS-gate sequence. Dropping this bus releases it without
     // writing either FUSB302 or the output power controller.
     drop(i2c1);
-    if _spawner
-        .spawn(husb311_input_runtime_task(i2c0, _vin_en, _vin_sel))
-        .is_err()
-    {
-        defmt::warn!("tps-husb: U10 sink task did not start");
-    }
+    _spawner.spawn(husb311_input_runtime_task(i2c0, _vin_en, _vin_sel).unwrap());
     loop {
         Timer::after_millis(1_000).await;
     }

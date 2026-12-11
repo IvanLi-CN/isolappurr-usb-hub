@@ -1,18 +1,23 @@
 {
     let config = esp_hal::Config::default()
-        .with_cpu_clock(CpuClock::max())
-        .with_psram(esp_hal::psram::PsramConfig::default());
+        .with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
+    // One PSRAM instance owns the peripheral; the allocator registers the same
+    // mapped region, so the size report and the heap cannot disagree.
+    let psram = esp_hal::psram::Psram::new(
+        peripherals.PSRAM,
+        esp_hal::psram::PsramConfig::default(),
+    );
     #[cfg(feature = "net_http")]
     {
-        let (_, psram_size_bytes) = esp_hal::psram::psram_raw_parts(&peripherals.PSRAM);
+        let (_, psram_size_bytes) = psram.raw_parts();
         PSRAM_SIZE_BYTES.store(psram_size_bytes, Ordering::Release);
     }
 
     // Internal heap for firmware/runtime allocations; display framebuffers are explicitly placed
     // in PSRAM via `esp_alloc::ExternalMemory`.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
-    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
+    esp_alloc::psram_allocator!(&psram);
 
     // Establish the complete shared power/data safety vector before any
     // profile work. These handles remain alive for the matching runtime; the
@@ -36,7 +41,7 @@
 
     // Initialize the preemptive scheduler used by esp-radio (+ embassy integrations).
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     info!("boot: isolapurr-usb-hub starting (pd i2c coordinator)");
     info!(
@@ -525,19 +530,10 @@
     {
         let usb_serial = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
         let wifi_state = net_handles.as_ref().map(|handles| handles.wifi_state);
-        if _spawner
-            .spawn(usb_console_task(
-                usb_serial,
-                api_state,
-                Some(device_names),
-                wifi_state,
-            ))
-            .is_err()
-        {
-            defmt::warn!("usb console: failed to spawn USB Serial/JTAG JSONL task");
-        } else {
-            info!("usb console: USB Serial/JTAG JSONL task started");
-        }
+        _spawner.spawn(
+            usb_console_task(usb_serial, api_state, Some(device_names), wifi_state).unwrap(),
+        );
+        info!("usb console: USB Serial/JTAG JSONL task started");
     }
 
     let mut telemetry_sampler = NormalUiTelemetrySampler::new_with_allowlist(telemetry_i2c);
@@ -581,8 +577,18 @@
     .with_mosi(peripherals.GPIO11);
 
     let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = dma_buffers!(4096);
-    let dma_rx_buf = DmaRxBuf::new(rx_descriptors, rx_buffer).unwrap();
-    let dma_tx_buf = DmaTxBuf::new(tx_descriptors, tx_buffer).unwrap();
+    // `dma_buffers!` hands back plain slices; the buffer types take the
+    // aligned wrapper, which validates the placement.
+    let dma_rx_buf = DmaRxBuf::new(
+        DmaAlignedMut::new(rx_descriptors).unwrap(),
+        DmaAlignedMut::new(rx_buffer).unwrap(),
+    )
+    .unwrap();
+    let dma_tx_buf = DmaTxBuf::new(
+        DmaAlignedMut::new(tx_descriptors).unwrap(),
+        DmaAlignedMut::new(tx_buffer).unwrap(),
+    )
+    .unwrap();
     let spi_bus = spi_bus
         .with_dma(peripherals.DMA_CH0)
         .with_buffers(dma_rx_buf, dma_tx_buf)

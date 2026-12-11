@@ -54,6 +54,7 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal}
 use embassy_time::Timer;
 use esp_hal::clock::CpuClock;
 #[cfg(feature = "board_tps_sw")]
+use esp_hal::dma::aligned::DmaAlignedMut;
 use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
 #[cfg(feature = "board_tps_sw")]
 use esp_hal::dma_buffers;
@@ -68,7 +69,7 @@ use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::timer::timg::TimerGroup;
 #[cfg(feature = "net_http")]
-use esp_hal::usb_serial_jtag::UsbSerialJtag;
+use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
 use esp_hal::{handler, ram};
 use isolapurr_firmware_core::api_contract::{
     PORT_CAPABILITY_SCHEMA_V1, write_firmware_build_json, write_port_capabilities_json,

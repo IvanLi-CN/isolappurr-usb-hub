@@ -4,13 +4,13 @@
 use core::fmt::Write as _;
 
 use embassy_executor::Spawner;
-use embassy_time::{Duration as EmbassyDuration, Timer};
+use embassy_time::Duration as EmbassyDuration;
 use embedded_hal_async::i2c::I2c as AsyncI2c;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Flex, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::time::{Duration as HalDuration, Rate};
-use esp_hal::usb_serial_jtag::UsbSerialJtag;
+use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
 use fusb302::Fusb302;
 use husb311::Husb311;
 use ina226::INA226;
@@ -50,14 +50,16 @@ where
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
-    let config = esp_hal::Config::default()
-        .with_cpu_clock(CpuClock::max())
-        .with_psram(esp_hal::psram::PsramConfig::default());
+    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
+    let _psram = esp_hal::psram::Psram::new(
+        unsafe { esp_hal::peripherals::Peripherals::steal().PSRAM },
+        esp_hal::psram::PsramConfig::default(),
+    );
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
     let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0);
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     let mut usb = UsbSerialJtag::new(peripherals.USB_DEVICE);
     let _ = usb.write(b"PROBE_START\n");

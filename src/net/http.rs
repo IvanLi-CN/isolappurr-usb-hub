@@ -52,15 +52,7 @@ pub fn spawn_http_tasks(
     api_state: &'static ApiSharedMutex,
 ) -> Option<()> {
     for slot in 0..HTTP_LISTENER_POOL_SIZE {
-        spawner
-            .spawn(http_task(
-                stack,
-                device_names,
-                wifi_state,
-                api_state,
-                slot as u8,
-            ))
-            .ok()?;
+        spawner.spawn(http_task(stack, device_names, wifi_state, api_state, slot as u8).unwrap());
     }
     Some(())
 }
