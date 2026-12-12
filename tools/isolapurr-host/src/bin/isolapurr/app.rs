@@ -172,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             },
             Command::Power { command } => handle_power(&client, &devd, command, !cli.json).await?,
+            Command::Input { command } => handle_input(&devd, command).await?,
         })
     }
     .await;
@@ -228,4 +229,35 @@ async fn selected_device_id_for_name_command(
     let info =
         request_selected(client, devd, selector.clone(), Method::GET, "/status", None).await?;
     Ok(device_id_from_info(&info))
+}
+
+/// Serve the `input` subcommands.
+///
+/// These talk to the device's USB JSONL channel through devd rather than to
+/// its HTTP API: on the `tps-husb` board the input PD task runs before Wi-Fi
+/// exists, so the HTTP surface may never come up while the USB console always
+/// does.
+async fn handle_input(devd: &DevdClient, command: InputCommand) -> anyhow::Result<Value> {
+    let (method, selector, params) = match command {
+        InputCommand::Get { selector } => ("device.input.pd_get", selector, None),
+        InputCommand::PdSet {
+            selector,
+            protocol,
+            voltage_mv,
+            current_ma,
+        } => {
+            let mut params = json!({ "protocol": protocol, "voltage_mv": voltage_mv });
+            if let Some(current_ma) = current_ma {
+                params["current_ma"] = json!(current_ma);
+            }
+            ("device.input.pd_set", selector, Some(params))
+        }
+        InputCommand::PdClear { selector } => ("device.input.pd_clear", selector, None),
+        InputCommand::PdReset { selector } => ("device.input.pd_reset", selector, None),
+    };
+
+    let device_id = resolve_usb_device(&selector, &devd.endpoint)?.device;
+    let mut payload = params.unwrap_or_else(|| json!({}));
+    payload["device_id"] = json!(device_id);
+    devd_ipc_call(devd, method, payload).await
 }

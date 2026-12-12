@@ -6,8 +6,6 @@ async fn usb_console_task(
     device_names: Option<&'static net::DeviceNames>,
     wifi_state: Option<&'static net::WifiStateMutex>,
 ) {
-    use embedded_io_async::Read as _;
-
     let mut rx = [0u8; 64];
     // Whole-config power JSONL writes can exceed 512 bytes once capability,
     // manual, and light-load settings are all present in one frame.
@@ -15,7 +13,7 @@ async fn usb_console_task(
     let mut len = 0usize;
 
     loop {
-        let n = usb.read(&mut rx).await.ok().unwrap_or(0);
+        let n = usb.read_async(&mut rx).await.ok().unwrap_or(0);
         for byte in &rx[..n] {
             if *byte == b'\n' {
                 if len > 0 {
@@ -143,6 +141,11 @@ async fn handle_usb_jsonl_request(
         let _ = write!(body, "{{\"id\":{},\"ok\":true,\"result\":", id.as_str());
         net::write_pd_diagnostics_json(&mut body, &state.pd, &state.idle_bias);
         let _ = body.push('}');
+        return body;
+    }
+
+
+    if dispatch_input_pd_method(request, id.as_str(), &mut body, api_state).await {
         return body;
     }
 
@@ -826,7 +829,6 @@ pub(crate) fn reset_settings_reset_result() {
     SETTINGS_RESET_RESULT.reset();
 }
 
-#[cfg(feature = "net_http")]
 fn extract_json_string(request: &str, key: &str) -> Option<alloc::string::String> {
     let rest = json_value_after_key(request, key)?;
     parse_json_string_value(rest).map(|(value, _)| value)
@@ -1042,15 +1044,25 @@ fn write_usb_info_json(
 
     let _ = write!(
         body,
-        "\"variant\":\"tps-sw\",\"firmware\":{{\"name\":\"{}\",\"version\":\"{}\",\"build\":",
+        "\"variant\":\"{}\",\"hardware\":",
+        crate::board_profile::COMPILED_PROFILE_NAME,
+    );
+    let _ = isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json_with_runtime(
+        body,
+        crate::board_profile::COMPILED_PROFILE,
+        crate::hardware_discovery(),
+        Some(PSRAM_SIZE_BYTES.load(Ordering::Acquire)),
+    );
+    let _ = write!(
+        body,
+        ",\"firmware\":{{\"name\":\"{}\",\"version\":\"{}\",\"build\":",
         env!("CARGO_PKG_NAME"),
         release_version(),
     );
     let _ = write_firmware_build_json(body, BUILD_GIT_SHA_FULL, BUILD_GIT_DIRTY == "true");
     let _ = write!(
         body,
-        "}},\"hardware\":{{\"mcu\":\"ESP32-S3\",\"flash_bytes\":4194304,\"ram_bytes\":524288,\"psram_bytes\":{}}},\"uptime_ms\":{},",
-        PSRAM_SIZE_BYTES.load(Ordering::Acquire),
+        "}},\"uptime_ms\":{},",
         firmware_uptime_ms()
     );
     write_usb_wifi_object(body, wifi);
