@@ -201,6 +201,165 @@ pub fn pd_rx_polls() -> u32 {
     PD_RX_POLLS.load(Ordering::Relaxed)
 }
 
+/// Protocol of the host-specified input target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputPdProtocol {
+    Fixed,
+    Pps,
+}
+
+impl InputPdProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Pps => "pps",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "fixed" => Some(Self::Fixed),
+            "pps" => Some(Self::Pps),
+            _ => None,
+        }
+    }
+
+    fn bit(self) -> u32 {
+        match self {
+            Self::Fixed => 0,
+            Self::Pps => 1,
+        }
+    }
+}
+
+/// A host-specified input PD request. `current_ma == 0` means "use the maximum
+/// the matched PDO advertises".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputPdTarget {
+    pub protocol: InputPdProtocol,
+    pub voltage_mv: u32,
+    pub current_ma: u32,
+}
+
+impl InputPdTarget {
+    fn encode(self) -> u32 {
+        (1 << 31) | self.encode_raw()
+    }
+
+    fn encode_raw(self) -> u32 {
+        let v = (self.voltage_mv / 10).min(0x7FFF);
+        let i = self.current_ma.min(0x0FFF);
+        (v << 16) | (i << 4) | self.protocol.bit()
+    }
+
+    fn decode(word: u32) -> Option<Self> {
+        if word & (1 << 31) == 0 {
+            return None;
+        }
+        Self::decode_raw(word)
+    }
+
+    fn decode_raw(word: u32) -> Option<Self> {
+        if word == 0 {
+            return None;
+        }
+        let protocol = if word & 1 == 1 {
+            InputPdProtocol::Pps
+        } else {
+            InputPdProtocol::Fixed
+        };
+        Some(Self {
+            protocol,
+            voltage_mv: ((word >> 16) & 0x7FFF) * 10,
+            current_ma: (word >> 4) & 0x0FFF,
+        })
+    }
+}
+
+/// The host-specified target, or `None` while the device runs its default
+/// policy.
+pub fn input_pd_target() -> Option<InputPdTarget> {
+    InputPdTarget::decode(PD_TARGET.load(Ordering::Acquire))
+}
+
+pub fn set_input_pd_target(target: Option<InputPdTarget>) {
+    PD_TARGET.store(target.map_or(0, InputPdTarget::encode), Ordering::Release);
+}
+
+/// The contract the engine last requested, or `None` before the first request.
+pub fn input_pd_contract() -> Option<InputPdTarget> {
+    InputPdTarget::decode_raw(PD_CONTRACT.load(Ordering::Acquire))
+}
+
+fn set_input_pd_contract(target: Option<InputPdTarget>) {
+    PD_CONTRACT.store(
+        target.map_or(0, InputPdTarget::encode_raw),
+        Ordering::Release,
+    );
+}
+
+pub fn pd_refresh_failures() -> u32 {
+    PD_REFRESH_FAILURES.load(Ordering::Relaxed)
+}
+
+pub fn bump_pd_refresh_failures() {
+    PD_REFRESH_FAILURES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Ask the policy engine to re-run capability selection for the current
+/// target without changing it.
+pub fn request_input_pd_renegotiation() {
+    PD_RESET_REQUESTED.store(true, Ordering::Release);
+}
+
+fn take_renegotiation_request() -> bool {
+    PD_RESET_REQUESTED.swap(false, Ordering::AcqRel)
+}
+
+/// One decoded source capability, as reported by `input.pd_get`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourcePdo {
+    pub is_pps: bool,
+    /// Voltage for a fixed PDO; lower bound of the programmable range for a PPS PDO.
+    pub lo_mv: u32,
+    /// Upper bound of the programmable range; equals `lo_mv` for a fixed PDO.
+    pub hi_mv: u32,
+    pub max_ma: u32,
+}
+
+/// Publish the decoded source capabilities for the JSONL surface.
+pub fn set_source_pdos(pdos: &[SourcePdo]) {
+    let count = pdos.len().min(8);
+    for (index, pdo) in pdos.iter().take(count).enumerate() {
+        PD_PDO_KIND[index].store(u8::from(pdo.is_pps), Ordering::Release);
+        PD_PDO_MAX_MA[index].store(pdo.max_ma.min(u16::MAX as u32) as u16, Ordering::Release);
+        PD_PDO_LO_MV[index].store(pdo.lo_mv.min(u16::MAX as u32) as u16, Ordering::Release);
+        PD_PDO_HI_MV[index].store(pdo.hi_mv.min(u16::MAX as u32) as u16, Ordering::Release);
+    }
+    PD_PDO_COUNT.store(count as u8, Ordering::Release);
+}
+
+pub fn source_pdos() -> ([SourcePdo; 8], usize) {
+    let mut entries = [SourcePdo {
+        is_pps: false,
+        lo_mv: 0,
+        hi_mv: 0,
+        max_ma: 0,
+    }; 8];
+    let count = usize::from(PD_PDO_COUNT.load(Ordering::Acquire)).min(8);
+    for (index, entry) in entries.iter_mut().take(count).enumerate() {
+        let lo = u32::from(PD_PDO_LO_MV[index].load(Ordering::Acquire));
+        let hi = u32::from(PD_PDO_HI_MV[index].load(Ordering::Acquire));
+        *entry = SourcePdo {
+            is_pps: PD_PDO_KIND[index].load(Ordering::Acquire) != 0,
+            lo_mv: lo,
+            hi_mv: if hi == 0 { lo } else { hi },
+            max_ma: u32::from(PD_PDO_MAX_MA[index].load(Ordering::Acquire)),
+        };
+    }
+    (entries, count)
+}
+
 pub fn pd_rx_count() -> u8 {
     PD_RX_COUNT.load(Ordering::Acquire)
 }
@@ -465,6 +624,71 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
         // timer expires, so the number of calls is itself the evidence that
         // the keep-alive ran.
         PD_REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+
+        // Publish what the source actually offers so `input.pd_get` can show a
+        // decoded capability list alongside the request.
+        publish_source_pdos(source_capabilities);
+
+        // A host-specified target takes precedence over the built-in policy.
+        // When it cannot be satisfied the request falls back to vSafe5V and the
+        // failure count records that the source rejected the target, so a
+        // caller can tell "the source will not give me 12 V" from "nothing
+        // happened".
+        if let Some(target) = input_pd_target() {
+            let current = if target.current_ma == 0 {
+                CurrentRequest::Highest
+            } else {
+                CurrentRequest::Specific(usbpd::units::ElectricCurrent::new::<milliampere>(
+                    target.current_ma,
+                ))
+            };
+            let voltage = usbpd::units::ElectricPotential::new::<millivolt>(target.voltage_mv);
+            let chosen = match target.protocol {
+                InputPdProtocol::Fixed => PowerSource::new_fixed(
+                    current,
+                    VoltageRequest::Specific(voltage),
+                    source_capabilities,
+                ),
+                InputPdProtocol::Pps => PowerSource::new_pps(current, voltage, source_capabilities),
+            };
+            match chosen {
+                Ok(source) => {
+                    match &source {
+                        PowerSource::Pps(p) => {
+                            self.last_pps_source = Some(*p);
+                        }
+                        _ => {
+                            self.last_pps_source = None;
+                        }
+                    }
+                    self.pps_refresh_at = Some(Instant::now());
+                    self.requested = NineVoltKind::Fixed;
+                    set_sink_status(SinkStatus::Requesting9V1A);
+                    // Record what was actually asked for. On a board with no
+                    // input sensing this is the only voltage the firmware can
+                    // report; whether the source honoured it is read off the
+                    // supply itself.
+                    set_input_pd_contract(Some(target));
+                    return source;
+                }
+                Err(_) => {
+                    bump_pd_refresh_failures();
+                    set_sink_status(SinkStatus::SourceUnsupported);
+                    set_input_pd_contract(Some(InputPdTarget {
+                        protocol: InputPdProtocol::Fixed,
+                        voltage_mv: 5_000,
+                        current_ma: 0,
+                    }));
+                    return PowerSource::new_fixed(
+                        CurrentRequest::Highest,
+                        VoltageRequest::Safe5V,
+                        source_capabilities,
+                    )
+                    .expect("source advertised the mandatory vSafe5V PDO");
+                }
+            }
+        }
+
         let nine_volts = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
         let one_amp = usbpd::units::ElectricCurrent::new::<milliampere>(1_000);
 

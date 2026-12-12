@@ -66,6 +66,45 @@ enum Command {
     },
 }
 
+#[derive(Debug, clap::Subcommand)]
+enum InputCommand {
+    #[command(
+        name = "pd-get",
+        about = "Show the requested and established input PD contract"
+    )]
+    Get {
+        #[command(flatten)]
+        selector: UsbSelectorArgs,
+    },
+    #[command(
+        name = "pd-set",
+        about = "Ask the upstream source for a specific voltage (fixed or pps)"
+    )]
+    PdSet {
+        #[command(flatten)]
+        selector: UsbSelectorArgs,
+        #[arg(long, value_parser = ["fixed", "pps"])]
+        protocol: String,
+        #[arg(long)]
+        voltage_mv: u32,
+        #[arg(long)]
+        current_ma: Option<u32>,
+    },
+    #[command(name = "pd-clear", about = "Return the input to the built-in policy")]
+    PdClear {
+        #[command(flatten)]
+        selector: UsbSelectorArgs,
+    },
+    #[command(
+        name = "pd-reset",
+        about = "Re-run negotiation for the current target without changing it"
+    )]
+    PdReset {
+        #[command(flatten)]
+        selector: UsbSelectorArgs,
+    },
+}
+
 #[derive(Debug, clap::Args, Clone)]
 struct ApiSelectorArgs {
     #[arg(long = "device-id", conflicts_with = "url")]
