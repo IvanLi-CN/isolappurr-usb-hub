@@ -408,8 +408,10 @@ pub(crate) fn parse_input_pd_set(
         .ok_or(("bad_request", "protocol must be fixed or pps"))?;
     let voltage_mv =
         extract_json_u32(request, "voltage_mv").ok_or(("bad_request", "missing voltage_mv"))?;
-    if voltage_mv == 0 || voltage_mv > 48_000 {
-        return Err(("bad_request", "voltage_mv out of range"));
+    if voltage_mv < isolapurr_usb_hub::pd_i2c::usbpd_adapter::MIN_INPUT_PD_VOLTAGE_MV
+        || voltage_mv > 48_000
+    {
+        return Err(("out_of_range", "voltage_mv must be between 5000 and 48000"));
     }
     let current_ma = extract_json_u32(request, "current_ma").unwrap_or(0);
     Ok(InputPdTarget {

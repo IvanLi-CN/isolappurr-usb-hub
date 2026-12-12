@@ -15,6 +15,13 @@ use usbpd::sink::device_policy_manager::DevicePolicyManager;
 use usbpd::timers::Timer as UsbPdTimer;
 use usbpd_traits::{Driver, DriverRxError, DriverTxError};
 
+/// Lower bound for a host-specified input PD voltage, in millivolts.
+///
+/// The board's USB input is rated 5-28 V. Below 5 V the S3 cannot hold VSYS up:
+/// requesting PPS 3.3 V was measured to brown the device out until the source
+/// withdrew the contract. Reject such targets before changing any state.
+pub const MIN_INPUT_PD_VOLTAGE_MV: u32 = 5_000;
+
 /// U10 sink status visible to diagnostics without exposing its controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

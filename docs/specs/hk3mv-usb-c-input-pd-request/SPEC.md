@@ -26,7 +26,7 @@
 
 ### Non-goals
 
-- 不做超压保护、不做电压上限、不引入额外的确认参数。
+- 不做超压保护、不设 20 V 以上的上限（源声明的 SPR PDO 决定实际上限）；但保留 5000 mV 的**下限**，因为低于它板子会掉电。不引入额外的确认参数。
 - 不把手动档位写入 EEPROM U21。
 - 不在第一版提供 Web / Desktop 图形界面。
 - 不改变输出侧（TPS55288 / SW2303）的 `power.*` 控制语义。
@@ -134,6 +134,7 @@ isolapurr input pd-reset
 | 码 | 含义 |
 |---|---|
 | `pdo_unavailable` | 源不支持该档位 |
+| `out_of_range` | `voltage_mv` 低于 5000 mV 或高于 48000 mV |
 | `protocol_mismatch` | 请求协议与源声明不符 |
 | `contract_failed` | 请求被拒且降级失败 |
 | `not_supported` | 当前 profile 不支持该能力 |
@@ -144,6 +145,7 @@ isolapurr input pd-reset
 - 在 `tps-husb` 实机上，`pd_set` 指定固定 12V 后，PD 电源显示输出 12V。
 - 指定 PPS 9V 后，合同建立且 `keepaliveCount` 持续增长。
 - 指定源不支持的档位（如固定 7V）返回 `pdo_unavailable`，错误详情含源支持的档位。
+- 指定低于 5000 mV 的档位（如 PPS 3.3V）返回 `out_of_range`，且不改变当前合同、不掉电。
 - `pd_clear` 后立即回到 9V，无需等待。
 - 手动档位断电重启后不保留，回到默认 9V 策略。
 - `tps-fusb` / `tps-sw` 构建调用任一 `input.pd_*` 返回 `not_supported`。
@@ -152,7 +154,8 @@ isolapurr input pd-reset
 ## 风险与注意事项
 
 - 固件侧无法测量 `PDIN` 实际电压。网表确认 U17 的 VBUS 接 `VOUT_TPS`、U13 的 VBUS 接 `P1_VBUS`，两颗 INA226 都在输出侧，输入侧没有测量点。因此“源是否真的输出了目标电压”只能由操作者从 PD 电源显示核对。
-- 不设电压上限是明确决定。操作者可使用任何源支持的档位，包括超过 20V 的 EPR 区间——但本次实现不包含 EPR，实际可达上限由源声明的 SPR PDO 决定。
+- 不设 20 V 以上的电压上限是明确决定。操作者可使用任何源支持的 SPR 档位；实际可达上限由源声明的 PDO 决定。
+- 5000 mV 下限来自实测：请求 PPS 3.3V 会让 S3 掉电约 15 秒，直到源撤回合同回到 5V 才自恢复。低于 5V 的请求在进入协商流程前就被拒绝。
 - 手动模式下合同中断会自动重连，若源侧不稳定可能表现为反复重协商。`refreshFailures` 用于观测此类情况。
 
 ## 实施计划
