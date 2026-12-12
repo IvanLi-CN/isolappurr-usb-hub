@@ -1,5 +1,4 @@
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
-use core::sync::atomic::{AtomicU8, Ordering};
 
 use defmt::info;
 use embassy_time::Timer;
