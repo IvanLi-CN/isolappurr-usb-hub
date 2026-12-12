@@ -64,7 +64,7 @@ async fn safe_mismatch_console(
                 );
                 let _ = write!(
                     response,
-                    ",\"pd\":{{\"inputSink\":\"{}\",\"stage\":\"{}\",\"cc\":\"0x{:02x}\",\"power\":\"0x{:02x}\",\"alert\":\"0x{:04x}\",\"softReset\":\"{}\",\"orientation\":{},\"drained\":{},\"rxPolls\":{},\"rxCount\":{},\"roleCtrl\":\"0x{:02x}\",\"rxDetect\":\"0x{:02x}\"}}",
+                    ",\"pd\":{{\"inputSink\":\"{}\",\"stage\":\"{}\",\"cc\":\"0x{:02x}\",\"power\":\"0x{:02x}\",\"alert\":\"0x{:04x}\",\"softReset\":\"{}\",\"orientation\":{},\"drained\":{},\"beat\":{},\"rxBusErr\":{},\"rxProtoErr\":{},\"pdos\":{},\"fixedPdos\":{},\"ppsPdos\":{},\"requests\":{},\"keepalive\":{},\"getEvent\":{},\"maxFixedMv\":{},\"maxPpsMv\":{},\"rxPolls\":{},\"rxCount\":{},\"roleCtrl\":\"0x{:02x}\",\"rxDetect\":\"0x{:02x}\"}}",
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::sink_status().as_str(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_stage(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_cc_bits(),
@@ -73,6 +73,17 @@ async fn safe_mismatch_console(
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_soft_reset(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_orientation(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_drained(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_heartbeat(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_bus_errors(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_protocol_errors(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_pdo_counts().0,
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_pdo_counts().1,
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_pdo_counts().2,
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_request_count(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_keepalive_count(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_get_event_count(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_pdo_counts().3,
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_pdo_counts().4,
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_polls(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_count(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_role_control(),
@@ -181,6 +192,15 @@ where
 
 #[cfg(feature = "board_tps_husb")]
 #[embassy_executor::task]
+async fn pd_heartbeat_task() -> ! {
+    loop {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::bump_pd_heartbeat();
+        Timer::after_millis(100).await;
+    }
+}
+
+#[cfg(feature = "board_tps_husb")]
+#[embassy_executor::task]
 async fn husb311_input_runtime_task(
     i2c: I2cAllowlist<I2c<'static, esp_hal::Async>>,
     vin_en: Output<'static>,
@@ -227,10 +247,18 @@ async fn husb311_input_runtime_task(
         isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_config(role, rx);
     }
 
-    // A message left in the receive buffer by an earlier session blocks every
-    // later exchange until the buffer is consumed and Alert[2] is cleared.
-    let drained = phy.drain_rx().await.unwrap_or(0);
-    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_drained(drained);
+    // Do not consume the receive buffer here: a source advertises once per
+    // attach, so anything already waiting is the advertisement this engine
+    // needs. A drain would throw it away and leave the port deaf.
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_drained(0);
+
+    // A source advertises once per attach. This firmware usually boots onto an
+    // already-attached port, so that window has passed and the engine would
+    // wait forever. A Soft Reset restarts the protocol without disturbing
+    // VBUS, and it clears both message-ID counters so the engine's first frame
+    // starts clean.
+    let soft_reset = send_pd_message(&mut phy, 0x004D, &[]).await;
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_soft_reset(soft_reset);
 
     // The BMC transmitter follows TCPC_CONTROL.PLUG_ORIENT, and CC_STATUS
     // names the attached pin, so the orientation is read rather than guessed.
@@ -250,14 +278,6 @@ async fn husb311_input_runtime_task(
             cable_plug: false,
         })
         .await;
-    // A source advertises once per attach. If that window closed before this
-    // firmware was listening, the sink engine would wait forever, so restart
-    // the protocol with a Soft Reset. It does not disturb VBUS, and it also
-    // resets both message-ID counters, which is why the engine's own first
-    // message starts clean.
-    let soft_reset = send_pd_message(&mut phy, 0x004D, &[]).await;
-    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_soft_reset(soft_reset);
-
     let driver = isolapurr_usb_hub::pd_i2c::usbpd_adapter::Husb311UsbpdDriver::new(phy);
     let dpm = isolapurr_usb_hub::pd_i2c::usbpd_adapter::FixedNineVoltSinkDpm::new(vin_en, vin_sel);
     let mut sink: usbpd::sink::policy_engine::Sink<
@@ -266,10 +286,21 @@ async fn husb311_input_runtime_task(
         _,
     > = usbpd::sink::policy_engine::Sink::new(driver, dpm);
     isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(4);
-    if let Err(error) = sink.run().await {
+    // Run the policy engine beside a heartbeat so a stall or reboot is visible
+    // in the descriptor instead of looking like a healthy contract.
+    let stopped = sink.run().await;
+    if let Err(error) = stopped {
+        // Expose the stop reason through the descriptor: the UART log is not
+        // reachable from the host while the console owns the USB port.
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(match error {
+            usbpd::sink::policy_engine::Error::PortPartnerUnresponsive => 32,
+            usbpd::sink::policy_engine::Error::Protocol(_) => 33,
+        });
         defmt::warn!(
             "tps-husb U10 sink policy stopped: {:?}",
             defmt::Debug2Format(&error)
         );
+    } else {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(31);
     }
 }

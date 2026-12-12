@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use defmt::info;
-use embassy_time::Timer;
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::Output;
 use fusb302::{CcPin, Fusb302, PdPacket, SopType};
 use isolapurr_firmware_core::tps_fusb_power::{InputEvent, InputPowerSelector};
@@ -9,7 +9,7 @@ use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::millivolt;
 use usbpd::protocol_layer::message::data::request::{CurrentRequest, PowerSource, VoltageRequest};
 use usbpd::protocol_layer::message::data::source_capabilities::{
-    PowerDataObject, SourceCapabilities,
+    Augmented, PowerDataObject, SourceCapabilities,
 };
 use usbpd::sink::device_policy_manager::DevicePolicyManager;
 use usbpd::timers::Timer as UsbPdTimer;
@@ -29,6 +29,10 @@ pub enum SinkStatus {
     Contract9V1A = 3,
     /// A policy, measurement, or bus fault forced the input path off.
     Fault = 4,
+    /// A 9 V / 1 A request against a PPS APDO has been sent.
+    Requesting9VPps1A = 5,
+    /// PS_RDY was received for the PPS 9 V contract.
+    Contract9VPps1A = 6,
 }
 
 impl SinkStatus {
@@ -39,6 +43,8 @@ impl SinkStatus {
             Self::Requesting9V1A => "requesting_9v_1a",
             Self::Contract9V1A => "contract_9v_1a",
             Self::Fault => "fault",
+            Self::Requesting9VPps1A => "requesting_9v_pps_1a",
+            Self::Contract9VPps1A => "contract_9v_pps_1a",
         }
     }
 }
@@ -56,6 +62,24 @@ const INPUT_VOLTAGE_MEASURABLE: bool = false;
 #[cfg(not(feature = "board_tps_husb"))]
 const INPUT_VOLTAGE_MEASURABLE: bool = true;
 
+/// Whether the second input pin is a selector this DPM drives.
+///
+/// `tps-fusb` uses GPIO35 as `VIN_SEL`; `tps-husb` uses it as `DC_CE`, which
+/// must stay low so the DC path keeps working.
+/// Whether the DPM closes the USB input path once the contract is accepted.
+///
+/// Kept separate so the contract can be observed without the parallel-input
+/// path, which is what a first bring-up needs.
+const USB_INPUT_PATH_ENABLED: bool = false;
+
+/// Whether a PPS APDO may be requested instead of a fixed 9 V PDO.
+const PPS_REQUEST_ENABLED: bool = true;
+
+#[cfg(feature = "board_tps_husb")]
+const INPUT_SELECT_OWNED_BY_HUS: bool = true;
+#[cfg(not(feature = "board_tps_husb"))]
+const INPUT_SELECT_OWNED_BY_HUS: bool = false;
+
 /// Where the HUSB311 sink path stopped, so a serial-only session can tell
 /// "no VBUS" from "VBUS seen but no Source_Capabilities".
 static PD_STAGE: AtomicU8 = AtomicU8::new(0);
@@ -69,6 +93,17 @@ static PD_ROLE_CTRL: AtomicU8 = AtomicU8::new(0);
 static PD_RX_DETECT: AtomicU8 = AtomicU8::new(0);
 static PD_ORIENTATION: AtomicU8 = AtomicU8::new(0);
 static PD_DRAINED: AtomicU8 = AtomicU8::new(0);
+static PD_HEARTBEAT: AtomicU32 = AtomicU32::new(0);
+static PD_RX_BUS_ERRORS: AtomicU32 = AtomicU32::new(0);
+static PD_RX_PROTOCOL_ERRORS: AtomicU32 = AtomicU32::new(0);
+static PD_TOTAL_PDOS: AtomicU8 = AtomicU8::new(0);
+static PD_FIXED_PDOS: AtomicU8 = AtomicU8::new(0);
+static PD_PPS_PDOS: AtomicU8 = AtomicU8::new(0);
+static PD_MAX_FIXED_MV: AtomicU16 = AtomicU16::new(0);
+static PD_MAX_PPS_MV: AtomicU16 = AtomicU16::new(0);
+static PD_REQUEST_COUNT: AtomicU32 = AtomicU32::new(0);
+static PD_KEEPALIVE: AtomicU32 = AtomicU32::new(0);
+static PD_GET_EVENT: AtomicU32 = AtomicU32::new(0);
 
 pub fn pd_stage() -> &'static str {
     match PD_STAGE.load(Ordering::Acquire) {
@@ -87,6 +122,10 @@ pub fn pd_stage() -> &'static str {
         14 => "rx_packet",
         15 => "soft_reset_sent",
         21 => "rx_error",
+        30 => "policy_stopped",
+        32 => "policy_unresponsive",
+        33 => "policy_protocol",
+        31 => "policy_returned",
         _ => "task_not_started",
     }
 }
@@ -119,6 +158,14 @@ pub fn set_pd_soft_reset(value: u8) {
     PD_SOFT_RESET.store(value, Ordering::Release);
 }
 
+pub fn pd_keepalive_count() -> u32 {
+    PD_KEEPALIVE.load(Ordering::Acquire)
+}
+
+pub fn pd_get_event_count() -> u32 {
+    PD_GET_EVENT.load(Ordering::Acquire)
+}
+
 pub fn pd_rx_polls() -> u32 {
     PD_RX_POLLS.load(Ordering::Relaxed)
 }
@@ -148,6 +195,44 @@ pub fn set_pd_orientation(value: u8) {
     PD_ORIENTATION.store(value, Ordering::Release);
 }
 
+pub fn set_pd_pdo_counts(total: u8, fixed: u8, pps: u8, max_fixed_mv: u16, max_pps_mv: u16) {
+    PD_TOTAL_PDOS.store(total, Ordering::Release);
+    PD_FIXED_PDOS.store(fixed, Ordering::Release);
+    PD_PPS_PDOS.store(pps, Ordering::Release);
+    PD_MAX_FIXED_MV.store(max_fixed_mv, Ordering::Release);
+    PD_MAX_PPS_MV.store(max_pps_mv, Ordering::Release);
+}
+
+pub fn pd_request_count() -> u32 {
+    PD_REQUEST_COUNT.load(Ordering::Acquire)
+}
+
+pub fn pd_pdo_counts() -> (u8, u8, u8, u16, u16) {
+    (
+        PD_TOTAL_PDOS.load(Ordering::Acquire),
+        PD_FIXED_PDOS.load(Ordering::Acquire),
+        PD_PPS_PDOS.load(Ordering::Acquire),
+        PD_MAX_FIXED_MV.load(Ordering::Acquire),
+        PD_MAX_PPS_MV.load(Ordering::Acquire),
+    )
+}
+
+pub fn pd_rx_bus_errors() -> u32 {
+    PD_RX_BUS_ERRORS.load(Ordering::Acquire)
+}
+
+pub fn pd_rx_protocol_errors() -> u32 {
+    PD_RX_PROTOCOL_ERRORS.load(Ordering::Acquire)
+}
+
+pub fn bump_pd_heartbeat() {
+    PD_HEARTBEAT.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn pd_heartbeat() -> u32 {
+    PD_HEARTBEAT.load(Ordering::Acquire)
+}
+
 pub fn pd_drained() -> u8 {
     PD_DRAINED.load(Ordering::Acquire)
 }
@@ -166,6 +251,8 @@ pub fn sink_status() -> SinkStatus {
         2 => SinkStatus::Requesting9V1A,
         3 => SinkStatus::Contract9V1A,
         4 => SinkStatus::Fault,
+        5 => SinkStatus::Requesting9VPps1A,
+        6 => SinkStatus::Contract9VPps1A,
         _ => SinkStatus::Detached,
     }
 }
@@ -182,15 +269,38 @@ impl UsbPdTimer for EmbassyUsbPdTimer {
     }
 }
 
-/// DPM for the fixed 9 V / 1 A input contract.
+/// Which 9 V contract the policy engine asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NineVoltKind {
+    /// No 9 V PDO was usable, so the engine fell back to vSafe5V.
+    None,
+    /// A fixed 9 V PDO.
+    Fixed,
+    /// A Programmable Power Supply APDO tuned to 9 V.
+    Pps,
+}
+
+/// DPM for the 9 V / 1 A input contract.
 ///
-/// The DPM owns the input path pins only after the policy engine has received
-/// PS_RDY and the PHY comparator has confirmed the requested voltage. It never
-/// enables a path for the 5 V fallback request.
+/// A PPS APDO is preferred when the source advertises one that covers 9 V,
+/// because it lets the contract track the rail instead of landing on a coarse
+/// fixed step. A fixed 9 V PDO is the fallback. The DPM owns the input path
+/// pins only after the policy engine has received PS_RDY, and it never enables
+/// a path for the 5 V fallback request.
 pub struct FixedNineVoltSinkDpm<'d> {
     vin_en: Output<'d>,
     vin_sel: Output<'d>,
     selector: InputPowerSelector,
+    requested: NineVoltKind,
+    /// PPS keep-alive needs a *different* voltage on each periodic Request, so
+    /// the source re-drives its output. Without the nudge the source treats the
+    /// repeat as a no-op and hard-resets the contract.
+    pps_trim_mv: u16,
+    /// Source the current PPS contract was built on; the keep-alive re-requests
+    /// against the same object position.
+    last_pps_source: Option<usbpd::protocol_layer::message::data::request::Pps>,
+    /// When the last keep-alive Request was issued.
+    pps_refresh_at: Option<Instant>,
 }
 
 impl<'d> FixedNineVoltSinkDpm<'d> {
@@ -199,6 +309,10 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
             vin_en,
             vin_sel,
             selector: InputPowerSelector::new(),
+            requested: NineVoltKind::None,
+            pps_trim_mv: 0,
+            last_pps_source: None,
+            pps_refresh_at: None,
         }
     }
 
@@ -207,15 +321,24 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
         self.selector.handle(InputEvent::Fault);
     }
 
-    async fn enable_usb_input(&mut self, contract_ok: bool) {
+    async fn enable_usb_input(&mut self, contract_ok: bool, kind: NineVoltKind) {
         self.vin_en.set_low();
         Timer::after_millis(5).await;
-        self.vin_sel.set_high();
+        // `VIN_SEL` only exists on `tps-fusb`, where it routes the shared input
+        // sense. On `tps-husb` the same pin is `DC_CE`, where a high level
+        // *disables* the DC path, so driving it here would cut the very supply
+        // that runs the MCU.
+        if !INPUT_SELECT_OWNED_BY_HUS {
+            self.vin_sel.set_high();
+        }
         if contract_ok {
             self.vin_en.set_high();
             let _ = self.selector.handle(InputEvent::UsbContract9V1A);
             set_pd_stage(8);
-            set_sink_status(SinkStatus::Contract9V1A);
+            set_sink_status(match kind {
+                NineVoltKind::Pps => SinkStatus::Contract9VPps1A,
+                _ => SinkStatus::Contract9V1A,
+            });
         } else {
             self.disable_input();
             set_sink_status(SinkStatus::Fault);
@@ -226,11 +349,40 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
 impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
     async fn inform(&mut self, source_capabilities: &SourceCapabilities) {
         set_pd_stage(6);
-        let usable = source_capabilities.pdos().iter().any(|pdo| {
-            matches!(pdo, PowerDataObject::FixedSupply(fixed)
-                if fixed.voltage() == usbpd::units::ElectricPotential::new::<millivolt>(9_000)
-                    && fixed.max_current()
-                        >= usbpd::units::ElectricCurrent::new::<milliampere>(1_000))
+        // Record the shape of the advertisement: total PDOs, how many are
+        // fixed or PPS, and the highest voltage each family offers. That is
+        // enough to see why a 9 V request cannot be built.
+        let mut total = 0u8;
+        let mut fixed = 0u8;
+        let mut pps = 0u8;
+        let mut max_fixed_mv = 0u16;
+        let mut max_pps_mv = 0u16;
+        for pdo in source_capabilities.pdos().iter() {
+            total += 1;
+            if let PowerDataObject::FixedSupply(f) = pdo {
+                fixed += 1;
+                let mv = (f.voltage().get::<millivolt>() as u16).min(65_535);
+                max_fixed_mv = max_fixed_mv.max(mv);
+            }
+            if let PowerDataObject::Augmented(Augmented::Spr(p)) = pdo {
+                pps += 1;
+                let mv = (p.max_voltage().get::<millivolt>() as u16).min(65_535);
+                max_pps_mv = max_pps_mv.max(mv);
+            }
+        }
+        set_pd_pdo_counts(total, fixed, pps, max_fixed_mv, max_pps_mv);
+        let nine_volts = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
+        let one_amp = usbpd::units::ElectricCurrent::new::<milliampere>(1_000);
+        let usable = source_capabilities.pdos().iter().any(|pdo| match pdo {
+            PowerDataObject::FixedSupply(fixed) => {
+                fixed.voltage() == nine_volts && fixed.max_current() >= one_amp
+            }
+            PowerDataObject::Augmented(Augmented::Spr(pps)) => {
+                pps.min_voltage() <= nine_volts
+                    && pps.max_voltage() >= nine_volts
+                    && pps.max_current() >= one_amp
+            }
+            _ => false,
         });
         if !usable {
             set_sink_status(SinkStatus::SourceUnsupported);
@@ -239,36 +391,63 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
 
     async fn request(&mut self, source_capabilities: &SourceCapabilities) -> PowerSource {
         set_pd_stage(7);
-        let voltage = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
-        let current = usbpd::units::ElectricCurrent::new::<milliampere>(1_000);
-        let usable = source_capabilities.pdos().iter().any(|pdo| {
-            matches!(pdo, PowerDataObject::FixedSupply(fixed)
-                if fixed.voltage() == voltage && fixed.max_current() >= current)
+        // The PPS contract has to be refreshed before the sink's periodic
+        // timer expires, so the number of calls is itself the evidence that
+        // the keep-alive ran.
+        PD_REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+        let nine_volts = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
+        let one_amp = usbpd::units::ElectricCurrent::new::<milliampere>(1_000);
+
+        let pps_covers_nine_volts = source_capabilities.pdos().iter().any(|pdo| match pdo {
+            PowerDataObject::Augmented(Augmented::Spr(pps)) => {
+                pps.min_voltage() <= nine_volts
+                    && pps.max_voltage() >= nine_volts
+                    && pps.max_current() >= one_amp
+            }
+            _ => false,
         });
-        if usable {
-            set_sink_status(SinkStatus::Requesting9V1A);
-            PowerSource::new_fixed(
-                CurrentRequest::Specific(current),
-                VoltageRequest::Specific(voltage),
+        if pps_covers_nine_volts && PPS_REQUEST_ENABLED {
+            // Two 20 mV steps below the nominal point, alternating, keep the
+            // periodic Request a real voltage change while staying within the
+            // converter tolerance of 9 V.
+            self.pps_trim_mv = if self.pps_trim_mv == 0 { 20 } else { 0 };
+            let trimmed = usbpd::units::ElectricPotential::new::<millivolt>(
+                9_000 - u32::from(self.pps_trim_mv),
+            );
+            if let Ok(pps) = PowerSource::new_pps(
+                CurrentRequest::Specific(one_amp),
+                trimmed,
                 source_capabilities,
-            )
-            .unwrap_or_else(|_| {
-                PowerSource::new_fixed(
-                    CurrentRequest::Highest,
-                    VoltageRequest::Safe5V,
-                    source_capabilities,
-                )
-                .expect("source advertised the mandatory vSafe5V PDO")
-            })
-        } else {
-            set_sink_status(SinkStatus::SourceUnsupported);
-            PowerSource::new_fixed(
-                CurrentRequest::Highest,
-                VoltageRequest::Safe5V,
-                source_capabilities,
-            )
-            .expect("source advertised the mandatory vSafe5V PDO")
+            ) {
+                self.requested = NineVoltKind::Pps;
+                self.last_pps_source = match &pps {
+                    PowerSource::Pps(p) => Some(*p),
+                    _ => None,
+                };
+                self.pps_refresh_at = Some(Instant::now());
+                set_sink_status(SinkStatus::Requesting9VPps1A);
+                return pps;
+            }
         }
+
+        if let Ok(fixed) = PowerSource::new_fixed(
+            CurrentRequest::Specific(one_amp),
+            VoltageRequest::Specific(nine_volts),
+            source_capabilities,
+        ) {
+            self.requested = NineVoltKind::Fixed;
+            set_sink_status(SinkStatus::Requesting9V1A);
+            return fixed;
+        }
+
+        self.requested = NineVoltKind::None;
+        set_sink_status(SinkStatus::SourceUnsupported);
+        PowerSource::new_fixed(
+            CurrentRequest::Highest,
+            VoltageRequest::Safe5V,
+            source_capabilities,
+        )
+        .expect("source advertised the mandatory vSafe5V PDO")
     }
 
     async fn transition_power(&mut self, _accepted: &PowerSource) {
@@ -276,15 +455,67 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
         // means the source is moving to that contract. Boards with an input
         // ADC also confirm the rail; the tps-husb input has none.
         let measured = SINK_VBUS_NINE_VOLTS.load(Ordering::Acquire) != 0;
-        let contracted = sink_status() == SinkStatus::Requesting9V1A;
-        if contracted && (measured || !INPUT_VOLTAGE_MEASURABLE) {
-            self.enable_usb_input(true).await;
+        let kind = self.requested;
+        // Diagnostic switch: keep the contract visible but leave the USB path
+        // open, so an input-parallel fault cannot masquerade as a PD fault.
+        if !USB_INPUT_PATH_ENABLED {
+            set_pd_stage(8);
+            set_sink_status(match kind {
+                NineVoltKind::Pps => SinkStatus::Contract9VPps1A,
+                NineVoltKind::Fixed => SinkStatus::Contract9V1A,
+                NineVoltKind::None => SinkStatus::SourceUnsupported,
+            });
+            return;
+        }
+        if kind != NineVoltKind::None && (measured || !INPUT_VOLTAGE_MEASURABLE) {
+            self.enable_usb_input(true, kind).await;
         } else {
             self.disable_input();
         }
     }
 
+    /// Drive the PPS keep-alive ourselves.
+    ///
+    /// The engine's own `SinkPPSPeriodic` timer never fired on this part, and a
+    /// PPS contract that is not refreshed within 10 s may be withdrawn by the
+    /// source. Polling at 50 ms and returning `RequestPower` every 4 s asks the
+    /// engine to re-run `SelectCapability`, which sends a fresh Request with a
+    /// 20 mV step. Returning `None` otherwise keeps the wait interruptible so
+    /// the engine's receive path still gets serviced.
+    async fn get_event(
+        &mut self,
+        _caps: &SourceCapabilities,
+    ) -> usbpd::sink::device_policy_manager::Event {
+        use usbpd::sink::device_policy_manager::Event;
+        PD_GET_EVENT.fetch_add(1, Ordering::Relaxed);
+
+        if !PPS_REQUEST_ENABLED || self.requested != NineVoltKind::Pps {
+            Timer::after_millis(50).await;
+            return Event::None;
+        }
+
+        let now = Instant::now();
+        if let Some(last) = self.pps_refresh_at {
+            if now.duration_since(last) < Duration::from_secs(4) {
+                Timer::after_millis(50).await;
+                return Event::None;
+            }
+        }
+        self.pps_refresh_at = Some(now);
+        // The stored contract already carries the object position and source
+        // identifier; re-request the same point so the source treats this as a
+        // keep-alive on the existing PPS contract.
+        match self.last_pps_source {
+            Some(pps) => {
+                PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
+                Event::RequestPower(PowerSource::Pps(pps))
+            }
+            None => Event::None,
+        }
+    }
+
     async fn hard_reset(&mut self) {
+        self.requested = NineVoltKind::None;
         self.disable_input();
         set_sink_status(SinkStatus::Fault);
     }
@@ -508,9 +739,18 @@ where
                     return Ok(2 + payload.len());
                 }
                 Ok(None) => Timer::after_millis(2).await,
-                Err(_) => {
+                Err(error) => {
+                    // A bus fault and a protocol problem are different: a
+                    // dropped message is recoverable, a failed transfer means
+                    // the PHY or its wiring is gone and the policy engine has
+                    // to restart the whole port.
                     set_pd_stage(21);
-                    set_sink_status(SinkStatus::Fault);
+                    if matches!(error, husb311::Error::I2c(_)) {
+                        PD_RX_BUS_ERRORS.fetch_add(1, Ordering::Relaxed);
+                        set_sink_status(SinkStatus::Fault);
+                        return Err(DriverRxError::HardReset);
+                    }
+                    PD_RX_PROTOCOL_ERRORS.fetch_add(1, Ordering::Relaxed);
                     return Err(DriverRxError::Discarded);
                 }
             }

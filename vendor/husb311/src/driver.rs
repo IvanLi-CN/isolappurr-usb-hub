@@ -266,6 +266,17 @@ where
     /// Consume a finished transmission result, if one is pending.
     ///
     /// The transmit flags are cleared, so each attempt is reported once.
+    /// Discard any latched transmit outcome before starting a new frame.
+    pub async fn clear_transmit_result(&mut self) -> Result<(), Error<I2C::Error>> {
+        self.clear_alert(Alert::from_bits(ALERT_TRANSMIT_RESULT))
+            .await
+    }
+
+    /// Consume a latched transmit outcome, if the controller reported one.
+    ///
+    /// Success wins over the failure bits: they latch independently, so a
+    /// stale failure from an earlier attempt can sit beside this frame's
+    /// success.
     pub async fn take_transmit_result(
         &mut self,
     ) -> Result<Option<TransmitResult>, Error<I2C::Error>> {
@@ -275,15 +286,18 @@ where
         }
         self.clear_alert(Alert::from_bits(ALERT_TRANSMIT_RESULT))
             .await?;
-        Ok(Some(
-            if alert.contains(Alert::TX_SUCCEEDED) && !alert.contains(Alert::TX_FAILED) {
-                TransmitResult::Success
-            } else if alert.contains(Alert::TX_DISCARDED) {
-                TransmitResult::Discarded
-            } else {
-                TransmitResult::Failed
-            },
-        ))
+        // The three bits are latched independently. A stale failure bit from an
+        // earlier attempt can therefore sit beside the success of the current
+        // one, so success has to win: treating that pair as a failure makes a
+        // delivered message look lost and drives the sink into a needless Hard
+        // Reset loop.
+        Ok(Some(if alert.contains(Alert::TX_SUCCEEDED) {
+            TransmitResult::Success
+        } else if alert.contains(Alert::TX_DISCARDED) {
+            TransmitResult::Discarded
+        } else {
+            TransmitResult::Failed
+        }))
     }
 
     /// Read the receive-buffer byte count without consuming a message.

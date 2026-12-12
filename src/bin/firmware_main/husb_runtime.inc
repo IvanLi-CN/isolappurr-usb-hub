@@ -115,6 +115,7 @@
     // complete TPS/VBUS-gate sequence. Dropping this bus releases it without
     // writing either FUSB302 or the output power controller.
     drop(i2c1);
+    _spawner.spawn(pd_heartbeat_task().unwrap());
     _spawner.spawn(husb311_input_runtime_task(i2c0, _vin_en, _vin_sel).unwrap());
 
     // Boot prompt tone. Only a verified match reaches this point, so the safe
