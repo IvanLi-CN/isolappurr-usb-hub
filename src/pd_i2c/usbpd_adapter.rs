@@ -248,8 +248,8 @@ impl InputPdTarget {
 
     fn encode_raw(self) -> u32 {
         let v = (self.voltage_mv / 10).min(0x7FFF);
-        let i = self.current_ma.min(0x0FFF);
-        (v << 16) | (i << 4) | self.protocol.bit()
+        let i = self.current_ma.min(0x7FFF);
+        (v << 16) | (i << 1) | self.protocol.bit()
     }
 
     fn decode(word: u32) -> Option<Self> {
@@ -271,7 +271,7 @@ impl InputPdTarget {
         Some(Self {
             protocol,
             voltage_mv: ((word >> 16) & 0x7FFF) * 10,
-            current_ma: (word >> 4) & 0x0FFF,
+            current_ma: (word >> 1) & 0x7FFF,
         })
     }
 }
@@ -365,6 +365,32 @@ pub fn pd_rx_count() -> u8 {
 }
 
 /// Decode the source's PDO list into the compact form `input.pd_get` reports.
+/// Resolve `current_ma == 0` ("use the PDO's maximum") to the actual current
+/// the matched source PDO advertises, so the reported contract carries a number
+/// rather than a sentinel.
+fn resolve_target_current(target: InputPdTarget, source_capabilities: &SourceCapabilities) -> u32 {
+    if target.current_ma != 0 {
+        return target.current_ma;
+    }
+    for pdo in source_capabilities.pdos() {
+        match (target.protocol, pdo) {
+            (InputPdProtocol::Fixed, PowerDataObject::FixedSupply(supply))
+                if supply.voltage().get::<millivolt>() as u32 == target.voltage_mv =>
+            {
+                return supply.max_current().get::<milliampere>() as u32;
+            }
+            (InputPdProtocol::Pps, PowerDataObject::Augmented(Augmented::Spr(spr)))
+                if spr.min_voltage().get::<millivolt>() as u32 <= target.voltage_mv
+                    && spr.max_voltage().get::<millivolt>() as u32 >= target.voltage_mv =>
+            {
+                return spr.max_current().get::<milliampere>() as u32;
+            }
+            _ => {}
+        }
+    }
+    target.current_ma
+}
+
 fn publish_source_pdos(source_capabilities: &SourceCapabilities) {
     let mut entries = [SourcePdo {
         is_pps: false,
@@ -668,16 +694,23 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
                     // input sensing this is the only voltage the firmware can
                     // report; whether the source honoured it is read off the
                     // supply itself.
-                    set_input_pd_contract(Some(target));
+                    set_input_pd_contract(Some(InputPdTarget {
+                        current_ma: resolve_target_current(target, source_capabilities),
+                        ..target
+                    }));
                     return source;
                 }
                 Err(_) => {
                     bump_pd_refresh_failures();
                     set_sink_status(SinkStatus::SourceUnsupported);
-                    set_input_pd_contract(Some(InputPdTarget {
+                    let fallback = InputPdTarget {
                         protocol: InputPdProtocol::Fixed,
                         voltage_mv: 5_000,
                         current_ma: 0,
+                    };
+                    set_input_pd_contract(Some(InputPdTarget {
+                        current_ma: resolve_target_current(fallback, source_capabilities),
+                        ..fallback
                     }));
                     return PowerSource::new_fixed(
                         CurrentRequest::Highest,
