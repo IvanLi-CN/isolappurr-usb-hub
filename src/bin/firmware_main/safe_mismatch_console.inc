@@ -20,12 +20,24 @@ async fn safe_mismatch_console(
                 let request = core::str::from_utf8(&line[..len]).unwrap_or("");
                 let mut response = alloc::string::String::new();
                 let id = parse_jsonl_id(request);
+                // The input PD contract surface is served here rather than in
+                // `usb_console_task` because the tps-husb runtime has no network
+                // API state: without Wi-Fi there is no `ApiSharedMutex` to
+                // service the rest of the JSONL methods.
+                if handle_input_pd_request(request, id.as_str(), &mut response) {
+                    let _ = usb.write_all(response.as_bytes()).await;
+                    let _ = usb.write_all(b"\n").await;
+                    let _ = usb.flush_async().await;
+                    len = 0;
+                    continue;
+                }
                 let read_only = request.contains("\"method\":\"info\"")
                     || request.contains("\"method\": \"info\"")
                     || request.contains("\"method\":\"diagnostics\"")
                     || request.contains("\"method\": \"diagnostics\"")
                     || request.contains("\"method\":\"pd.diagnostics\"")
                     || request.contains("\"method\": \"pd.diagnostics\"");
+
                 if !read_only {
                     let _ = write!(
                         response,
@@ -303,4 +315,149 @@ async fn husb311_input_runtime_task(
     } else {
         isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(31);
     }
+}
+
+/// Serve the `input.pd_*` JSONL methods.
+///
+/// Returns true when the request was one of them, so the caller stops before
+/// the diagnostics-only handling. These methods are intentionally available in
+/// both the matched and the mismatch console: the mismatch console already
+/// refuses to touch the power paths, and being able to read or clear a stale
+/// manual target matters most exactly when the board is not the expected one.
+pub(crate) fn handle_input_pd_request(request: &str, id: &str, response: &mut alloc::string::String) -> bool {
+    use isolapurr_usb_hub::pd_i2c::usbpd_adapter::{
+        request_input_pd_renegotiation, set_input_pd_target,
+    };
+
+    fn has(request: &str, method: &str) -> bool {
+        request.contains(&alloc::format!("\"method\":\"{method}\""))
+            || request.contains(&alloc::format!("\"method\": \"{method}\""))
+    }
+
+    if has(request, "input.pd_get") {
+        let _ = write!(response, "{{\"id\":{},\"ok\":true,\"result\":", id);
+        crate::net::write_input_pd_json(response, "pps");
+        let _ = response.push('}');
+        return true;
+    }
+
+    if has(request, "input.pd_clear") {
+        set_input_pd_target(None);
+        request_input_pd_renegotiation();
+        let _ = write!(response, "{{\"id\":{},\"ok\":true,\"result\":", id);
+        crate::net::write_input_pd_json(response, "pps");
+        let _ = response.push('}');
+        return true;
+    }
+
+    if has(request, "input.pd_reset") {
+        request_input_pd_renegotiation();
+        let _ = write!(response, "{{\"id\":{},\"ok\":true,\"result\":", id);
+        crate::net::write_input_pd_json(response, "pps");
+        let _ = response.push('}');
+        return true;
+    }
+
+    if has(request, "input.pd_set") {
+        match parse_input_pd_set(request) {
+            Ok(target) => {
+                // Reject a target the source does not advertise before it is
+                // stored: a deferred rejection would silently leave the port on
+                // a 5 V fallback while the operator believes the request took
+                // effect.
+                if let Err((code, message)) = check_target_available(target) {
+                    let _ = write!(
+                        response,
+                        "{{\"id\":{},\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\",\"retryable\":false}}}}",
+                        id, code, message
+                    );
+                    return true;
+                }
+                set_input_pd_target(Some(target));
+                request_input_pd_renegotiation();
+                let _ = write!(response, "{{\"id\":{},\"ok\":true,\"result\":", id);
+                crate::net::write_input_pd_json(response, "pps");
+                let _ = response.push('}');
+            }
+            Err((code, message)) => {
+                let _ = write!(
+                    response,
+                    "{{\"id\":{},\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\",\"retryable\":false}}}}",
+                    id, code, message
+                );
+            }
+        }
+        return true;
+    }
+
+    false
+}
+
+/// Parse an `input.pd_set` body into a validated target.
+///
+/// Validation happens before any state change so a rejected request leaves the
+/// previous target in place.
+pub(crate) fn parse_input_pd_set(
+    request: &str,
+) -> Result<isolapurr_usb_hub::pd_i2c::usbpd_adapter::InputPdTarget, (&'static str, &'static str)> {
+    use isolapurr_usb_hub::pd_i2c::usbpd_adapter::{InputPdProtocol, InputPdTarget};
+
+    let protocol_text =
+        extract_json_string(request, "protocol").ok_or(("bad_request", "missing protocol"))?;
+    let protocol = InputPdProtocol::parse(protocol_text.as_str())
+        .ok_or(("bad_request", "protocol must be fixed or pps"))?;
+    let voltage_mv =
+        extract_json_u32(request, "voltage_mv").ok_or(("bad_request", "missing voltage_mv"))?;
+    if voltage_mv == 0 || voltage_mv > 48_000 {
+        return Err(("bad_request", "voltage_mv out of range"));
+    }
+    let current_ma = extract_json_u32(request, "current_ma").unwrap_or(0);
+    Ok(InputPdTarget {
+        protocol,
+        voltage_mv,
+        current_ma,
+    })
+}
+
+/// Verify that a requested target is covered by the capabilities the source
+/// last advertised.
+///
+/// Fails closed when no capability list has been published yet: without one the
+/// firmware cannot tell whether the request is satisfiable.
+fn check_target_available(
+    target: isolapurr_usb_hub::pd_i2c::usbpd_adapter::InputPdTarget,
+) -> Result<(), (&'static str, &'static str)> {
+    use isolapurr_usb_hub::pd_i2c::usbpd_adapter::InputPdProtocol;
+
+    let (entries, count) = isolapurr_usb_hub::pd_i2c::usbpd_adapter::source_pdos();
+    if count == 0 {
+        return Err((
+            "pdo_unavailable",
+            "source capabilities have not been received yet",
+        ));
+    }
+    for pdo in entries.iter().take(count) {
+        match (target.protocol, pdo.is_pps) {
+            (InputPdProtocol::Fixed, false) => {
+                if pdo.lo_mv == target.voltage_mv
+                    && (target.current_ma == 0 || target.current_ma <= pdo.max_ma)
+                {
+                    return Ok(());
+                }
+            }
+            (InputPdProtocol::Pps, true) => {
+                if target.voltage_mv >= pdo.lo_mv
+                    && target.voltage_mv <= pdo.hi_mv
+                    && (target.current_ma == 0 || target.current_ma <= pdo.max_ma)
+                {
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+    }
+    Err((
+        "pdo_unavailable",
+        "the source does not advertise a matching capability",
+    ))
 }

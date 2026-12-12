@@ -60,6 +60,7 @@
 | Device display name | active | implemented | `device-display-name/SPEC.md` | - | Hardware-owned UTF-8 label with stable device identity and cross-transport client fallback |
 | Worktree bootstrap | active | implemented | `worktree-bootstrap/SPEC.md` | - | Lefthook linked-worktree dependency recovery with required smoke coverage |
 | tps-husb dual-PD hardware | active | production netlist and Gerber snapshot archived; bring-up pending | `tps-husb-dual-pd-hardware/SPEC.md` | - | Independent variant; HUSB311BLA input, FUSB302B output, NMOS input paths |
+| USB-C input PD manual request | active | spec frozen; implementation not started | `hk3mv-usb-c-input-pd-request/SPEC.md` | - | Host-specified fixed/PPS input contract for `tps-husb` bring-up verification |
 
 ## Legacy Index
 

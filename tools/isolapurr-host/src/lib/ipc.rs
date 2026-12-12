@@ -207,6 +207,44 @@ async fn dispatch_ipc_request(
             let req: DeviceSessionRequest = serde_json::from_value(params)?;
             ipc_device_session(state, &req.device_id, req.tail, req.lease_id).await
         }
+        // Input PD contract. `input` mirrors the output-side `power`
+        // namespace: this one tells the device which voltage to ask the
+        // upstream source for.
+        "device.input.pd_get" => {
+            let req: DeviceIdRequest = serde_json::from_value(params)?;
+            require_compatible_project_firmware(state, &req.device_id).await?;
+            Ok(redact_sensitive(
+                &usb_jsonl_request(state, &req.device_id, "input.pd_get", None).await?,
+            ))
+        }
+        "device.input.pd_set" => {
+            let req: DeviceInputPdSetRequest = serde_json::from_value(params)?;
+            require_compatible_project_firmware(state, &req.device_id).await?;
+            let mut payload = json!({
+                "protocol": req.protocol,
+                "voltage_mv": req.voltage_mv,
+            });
+            if let Some(current_ma) = req.current_ma {
+                payload["current_ma"] = json!(current_ma);
+            }
+            Ok(redact_sensitive(
+                &usb_jsonl_request(state, &req.device_id, "input.pd_set", Some(payload)).await?,
+            ))
+        }
+        "device.input.pd_clear" => {
+            let req: DeviceIdRequest = serde_json::from_value(params)?;
+            require_compatible_project_firmware(state, &req.device_id).await?;
+            Ok(redact_sensitive(
+                &usb_jsonl_request(state, &req.device_id, "input.pd_clear", None).await?,
+            ))
+        }
+        "device.input.pd_reset" => {
+            let req: DeviceIdRequest = serde_json::from_value(params)?;
+            require_compatible_project_firmware(state, &req.device_id).await?;
+            Ok(redact_sensitive(
+                &usb_jsonl_request(state, &req.device_id, "input.pd_reset", None).await?,
+            ))
+        }
         "device.wifi.get" => {
             let req: DeviceIdRequest = serde_json::from_value(params)?;
             require_compatible_project_firmware(state, &req.device_id).await?;
@@ -506,6 +544,15 @@ struct DeviceSessionRequest {
     device_id: String,
     lease_id: Option<String>,
     tail: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeviceInputPdSetRequest {
+    device_id: String,
+    protocol: String,
+    voltage_mv: u32,
+    #[serde(default)]
+    current_ma: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -144,6 +144,57 @@ async fn handle_usb_jsonl_request(
         return body;
     }
 
+    // Host-specified input PD contract. `input` is the counterpart of the
+    // output-side `power` namespace: this one asks the upstream source for a
+    // voltage, `power` sets the downstream converter.
+    if request.contains("\"method\":\"input.pd_get\"")
+        || request.contains("\"method\": \"input.pd_get\"")
+    {
+        let _ = write!(body, "{{\"id\":{},\"ok\":true,\"result\":", id.as_str());
+        net::write_input_pd_json(&mut body, "pps");
+        let _ = body.push('}');
+        return body;
+    }
+
+    if request.contains("\"method\":\"input.pd_set\"")
+        || request.contains("\"method\": \"input.pd_set\"")
+    {
+        match apply_input_pd_set(request, api_state).await {
+            Ok(()) => {
+                let _ = write!(body, "{{\"id\":{},\"ok\":true,\"result\":", id.as_str());
+                net::write_input_pd_json(&mut body, "pps");
+                let _ = body.push('}');
+            }
+            Err((code, message)) => {
+                write_jsonl_error(&mut body, id.as_str(), code, message, false);
+            }
+        }
+        return body;
+    }
+
+    if request.contains("\"method\":\"input.pd_clear\"")
+        || request.contains("\"method\": \"input.pd_clear\"")
+    {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_input_pd_target(None);
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::request_input_pd_renegotiation();
+        let _ = write!(body, "{{\"id\":{},\"ok\":true,\"result\":", id.as_str());
+        net::write_input_pd_json(&mut body, "pps");
+        let _ = body.push('}');
+        return body;
+    }
+
+    if request.contains("\"method\":\"input.pd_reset\"")
+        || request.contains("\"method\": \"input.pd_reset\"")
+    {
+        // The target is unchanged; bumping the refresh timer makes the policy
+        // engine re-run capability selection on the next poll.
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::request_input_pd_renegotiation();
+        let _ = write!(body, "{{\"id\":{},\"ok\":true,\"result\":", id.as_str());
+        net::write_input_pd_json(&mut body, "pps");
+        let _ = body.push('}');
+        return body;
+    }
+
     if request.contains("\"method\":\"power.config_get\"")
         || request.contains("\"method\": \"power.config_get\"")
     {
@@ -825,6 +876,40 @@ pub(crate) fn reset_settings_reset_result() {
 }
 
 #[cfg(feature = "net_http")]
+/// Apply an `input.pd_set` request: validate the protocol, then store the
+/// target for the PD task to pick up on its next capability selection.
+///
+/// Fails before mutating anything so a rejected request leaves the previous
+/// target in place.
+#[cfg(feature = "net_http")]
+async fn apply_input_pd_set(
+    request: &str,
+    _api_state: &'static net::ApiSharedMutex,
+) -> Result<(), (&'static str, &'static str)> {
+    use isolapurr_usb_hub::pd_i2c::usbpd_adapter::{
+        request_input_pd_renegotiation, set_input_pd_target, InputPdProtocol, InputPdTarget,
+    };
+
+    let protocol_text = extract_json_string(request, "protocol")
+        .ok_or(("bad_request", "missing protocol"))?;
+    let protocol = InputPdProtocol::parse(protocol_text.as_str())
+        .ok_or(("bad_request", "protocol must be \"fixed\" or \"pps\""))?;
+    let voltage_mv =
+        extract_json_u32(request, "voltage_mv").ok_or(("bad_request", "missing voltage_mv"))?;
+    if voltage_mv == 0 || voltage_mv > 48_000 {
+        return Err(("bad_request", "voltage_mv out of range"));
+    }
+    let current_ma = extract_json_u32(request, "current_ma").unwrap_or(0);
+
+    set_input_pd_target(Some(InputPdTarget {
+        protocol,
+        voltage_mv,
+        current_ma,
+    }));
+    request_input_pd_renegotiation();
+    Ok(())
+}
+
 fn extract_json_string(request: &str, key: &str) -> Option<alloc::string::String> {
     let rest = json_value_after_key(request, key)?;
     parse_json_string_value(rest).map(|(value, _)| value)

@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use defmt::info;
 use embassy_time::{Duration, Instant, Timer};
@@ -105,6 +105,37 @@ static PD_REQUEST_COUNT: AtomicU32 = AtomicU32::new(0);
 static PD_KEEPALIVE: AtomicU32 = AtomicU32::new(0);
 static PD_GET_EVENT: AtomicU32 = AtomicU32::new(0);
 
+/// Host-specified input target, packed into one atomic so the PD task and the
+/// JSONL handlers can exchange it without a lock.
+///
+/// Layout: bit 31 = manual mode, bits 30..16 = voltage in 10 mV units
+/// (0..=32767 -> 0..=327.67 V, well past any PD range), bits 15..4 = current in
+/// mA (0 means "use the PDO maximum"), bits 3..1 unused, bit 0 = protocol
+/// (0 fixed, 1 pps). A zero word means automatic mode.
+static PD_TARGET: AtomicU32 = AtomicU32::new(0);
+/// Number of refresh attempts the source rejected while a manual target was set.
+static PD_REFRESH_FAILURES: AtomicU32 = AtomicU32::new(0);
+/// Set by `input.pd_reset`; the policy engine consumes it by re-running
+/// capability selection without changing the stored target.
+static PD_RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// The contract the engine last asked the source for, packed the same way as
+/// `PD_TARGET` minus the manual flag. Zero means nothing was requested yet.
+/// This is the only truthful voltage report on a board with no input sensing:
+/// the source may ignore the request, so readers compare it against the
+/// supply's own display.
+static PD_CONTRACT: AtomicU32 = AtomicU32::new(0);
+
+/// Decoded source capabilities, published by `request()` so the JSONL surface
+/// can report what the source actually offers. Each entry packs
+/// `kind(2) | max_ma(16) | lo_mv(12)` for fixed PDOs (`lo_mv` is the voltage)
+/// and `kind(2) | max_ma(16) | hi_mv(12)` for APDOs (`lo` in the companion
+/// array). Eight entries cover every PD 3.0 source in practice.
+static PD_PDO_COUNT: AtomicU8 = AtomicU8::new(0);
+static PD_PDO_KIND: [AtomicU8; 8] = [const { AtomicU8::new(0) }; 8];
+static PD_PDO_MAX_MA: [AtomicU16; 8] = [const { AtomicU16::new(0) }; 8];
+static PD_PDO_LO_MV: [AtomicU16; 8] = [const { AtomicU16::new(0) }; 8];
+static PD_PDO_HI_MV: [AtomicU16; 8] = [const { AtomicU16::new(0) }; 8];
+
 pub fn pd_stage() -> &'static str {
     match PD_STAGE.load(Ordering::Acquire) {
         1 => "init_ok",
@@ -172,6 +203,45 @@ pub fn pd_rx_polls() -> u32 {
 
 pub fn pd_rx_count() -> u8 {
     PD_RX_COUNT.load(Ordering::Acquire)
+}
+
+/// Decode the source's PDO list into the compact form `input.pd_get` reports.
+fn publish_source_pdos(source_capabilities: &SourceCapabilities) {
+    let mut entries = [SourcePdo {
+        is_pps: false,
+        lo_mv: 0,
+        hi_mv: 0,
+        max_ma: 0,
+    }; 8];
+    let mut count = 0usize;
+    for pdo in source_capabilities.pdos() {
+        if count == entries.len() {
+            break;
+        }
+        match pdo {
+            PowerDataObject::FixedSupply(supply) => {
+                let mv = supply.voltage().get::<millivolt>() as u32;
+                entries[count] = SourcePdo {
+                    is_pps: false,
+                    lo_mv: mv,
+                    hi_mv: mv,
+                    max_ma: supply.max_current().get::<milliampere>() as u32,
+                };
+                count += 1;
+            }
+            PowerDataObject::Augmented(Augmented::Spr(spr)) => {
+                entries[count] = SourcePdo {
+                    is_pps: true,
+                    lo_mv: spr.min_voltage().get::<millivolt>() as u32,
+                    hi_mv: spr.max_voltage().get::<millivolt>() as u32,
+                    max_ma: spr.max_current().get::<milliampere>() as u32,
+                };
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    set_source_pdos(&entries[..count]);
 }
 
 pub fn pd_role_control() -> u8 {
@@ -426,6 +496,11 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
                 };
                 self.pps_refresh_at = Some(Instant::now());
                 set_sink_status(SinkStatus::Requesting9VPps1A);
+                set_input_pd_contract(Some(InputPdTarget {
+                    protocol: InputPdProtocol::Pps,
+                    voltage_mv: 9_000,
+                    current_ma: 1_000,
+                }));
                 return pps;
             }
         }
@@ -437,6 +512,11 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
         ) {
             self.requested = NineVoltKind::Fixed;
             set_sink_status(SinkStatus::Requesting9V1A);
+            set_input_pd_contract(Some(InputPdTarget {
+                protocol: InputPdProtocol::Fixed,
+                voltage_mv: 9_000,
+                current_ma: 1_000,
+            }));
             return fixed;
         }
 
@@ -488,6 +568,42 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
     ) -> usbpd::sink::device_policy_manager::Event {
         use usbpd::sink::device_policy_manager::Event;
         PD_GET_EVENT.fetch_add(1, Ordering::Relaxed);
+
+        // A host-requested renegotiation asks the source to re-advertise its
+        // capabilities, which drives the engine through EvaluateCapabilities
+        // and therefore through `request()` again. Reusing the stored
+        // PowerSource instead would replay the old contract and never pick up
+        // the new target. This applies in automatic mode too, which is what
+        // `pd_clear` relies on to return to the default policy.
+        if take_renegotiation_request() {
+            self.pps_refresh_at = None;
+            self.last_pps_source = None;
+            return Event::RequestSprSourceCapabilities;
+        }
+
+        // A manual PPS target needs the same keep-alive the built-in PPS policy
+        // needs: the source withdraws a PPS contract that is not refreshed.
+        if let Some(target) = input_pd_target() {
+            if target.protocol != InputPdProtocol::Pps {
+                Timer::after_millis(50).await;
+                return Event::None;
+            }
+            let now = Instant::now();
+            if let Some(last) = self.pps_refresh_at {
+                if now.duration_since(last) < Duration::from_secs(4) {
+                    Timer::after_millis(50).await;
+                    return Event::None;
+                }
+            }
+            self.pps_refresh_at = Some(now);
+            return match self.last_pps_source {
+                Some(pps) => {
+                    PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
+                    Event::RequestPower(PowerSource::Pps(pps))
+                }
+                None => Event::None,
+            };
+        }
 
         if !PPS_REQUEST_ENABLED || self.requested != NineVoltKind::Pps {
             Timer::after_millis(50).await;

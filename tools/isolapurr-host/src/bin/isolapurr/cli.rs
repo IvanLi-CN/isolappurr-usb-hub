@@ -59,6 +59,11 @@ enum Command {
         #[command(subcommand)]
         command: PowerCommand,
     },
+    #[command(about = "Inspect or override the USB-C input PD contract")]
+    Input {
+        #[command(subcommand)]
+        command: InputCommand,
+    },
 }
 
 #[derive(Debug, clap::Args, Clone)]
