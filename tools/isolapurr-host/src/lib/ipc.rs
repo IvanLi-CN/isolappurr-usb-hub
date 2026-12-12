@@ -185,6 +185,12 @@ async fn dispatch_ipc_request(
     method: &str,
     params: Value,
 ) -> anyhow::Result<Value> {
+    // A freshly started devd has scanned nothing, so the first device-scoped
+    // call would fail with "device not found" even though the board is plugged
+    // in. Scan once and retry: the caller meant "the device on this port".
+    if method.starts_with("device.") && !inner_has_device(state, params.get("device_id")).await {
+        let _ = ipc_scan_devices(state).await;
+    }
     match method {
         "devd.health" => Ok(json!({"ok": true})),
         "devices.list" => ipc_list_devices(state).await,
@@ -841,4 +847,11 @@ where
                 .unwrap_or_else(|| "IPC request failed".to_string())
         ))
     }
+}
+
+async fn inner_has_device(state: &AppState, device_id: Option<&Value>) -> bool {
+    let Some(Value::String(id)) = device_id else {
+        return true;
+    };
+    state.inner.lock().await.devices.contains_key(id)
 }

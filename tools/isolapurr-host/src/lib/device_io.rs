@@ -460,6 +460,33 @@ fn serial_jsonl_roundtrip_with_timeout(
     request: Value,
     timeout_ms_override: Option<u64>,
 ) -> anyhow::Result<Value> {
+    // The first read on a freshly opened USB CDC port regularly returns
+    // nothing: macOS re-arms the endpoint after the open, and anything written
+    // into that window is lost. Reopening and resending recovers it. Without
+    // this the very first command against an idle board always failed while the
+    // second succeeded — which is what a CLI invocation looks like, since it
+    // starts a fresh devd each time.
+    const ATTEMPTS: usize = 3;
+    let mut last_err = None;
+    for attempt in 0..ATTEMPTS {
+        match serial_jsonl_roundtrip_once(port_path, request.clone(), timeout_ms_override) {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
+    }
+    Err(last_err.expect("at least one attempt ran"))
+}
+
+fn serial_jsonl_roundtrip_once(
+    port_path: &str,
+    request: Value,
+    timeout_ms_override: Option<u64>,
+) -> anyhow::Result<Value> {
     let mut port = serialport::new(port_path, SERIAL_BAUD)
         .timeout(Duration::from_millis(50))
         .open()
