@@ -10,7 +10,7 @@ use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Flex, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout};
 use esp_hal::time::{Duration as HalDuration, Rate};
-use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+use esp_hal::usb::usb_serial_jtag::{Config as UsbConfig, UsbSerialJtag};
 use fusb302::Fusb302;
 use husb311::Husb311;
 use ina226::INA226;
@@ -59,11 +59,17 @@ async fn main(_spawner: Spawner) {
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
     let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
-    let mut usb = UsbSerialJtag::new(peripherals.USB_DEVICE);
+    let mut usb = UsbSerialJtag::new(
+        peripherals.USB_DEVICE,
+        peripherals.GPIO20,
+        peripherals.GPIO19,
+        UsbConfig::default(),
+    )
+    .expect("USB serial/JTAG init");
     let _ = usb.write(b"PROBE_START\n");
-    let _ = usb.flush_tx();
+    let _ = usb.flush();
 
     // This image is a recovery probe, so it owns only the common restrictive
     // GPIO vector and never instantiates a profile-specific controller.
@@ -168,22 +174,24 @@ async fn main(_spawner: Spawner) {
     loop {
         // Idle beacon: keeps the probe addressable without a host request.
         if embassy_time::Instant::now() >= next_emit {
-            let _ = usb.write(body.as_bytes());
-            let _ = usb.flush_tx();
+            let _ = usb.write_async(body.as_bytes()).await;
+            let _ = usb.flush_async().await;
             next_emit = embassy_time::Instant::now() + EmbassyDuration::from_millis(100);
         }
-        let n =
-            match embassy_time::with_timeout(EmbassyDuration::from_millis(100), usb.read(&mut rx))
-                .await
-            {
-                Ok(Ok(n)) => n,
-                _ => 0,
-            };
+        let n = match embassy_time::with_timeout(
+            EmbassyDuration::from_millis(100),
+            usb.read_async(&mut rx),
+        )
+        .await
+        {
+            Ok(Ok(n)) => n,
+            _ => 0,
+        };
         for byte in &rx[..n] {
             if *byte == b'\n' {
                 if line.contains("\"method\":\"info\"") {
-                    let _ = usb.write(reply.as_bytes());
-                    let _ = usb.flush_tx();
+                    let _ = usb.write_async(reply.as_bytes()).await;
+                    let _ = usb.flush_async().await;
                 }
                 line.clear();
             } else if line.len() < line.capacity() {

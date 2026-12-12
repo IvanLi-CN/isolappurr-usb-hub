@@ -14,7 +14,7 @@ async fn safe_mismatch_console(
     let mut line = [0u8; 256];
     let mut len = 0usize;
     loop {
-        let n = usb.read(&mut rx).await.ok().unwrap_or(0);
+        let n = usb.read_async(&mut rx).await.ok().unwrap_or(0);
         for byte in &rx[..n] {
             if *byte == b'\n' {
                 let request = core::str::from_utf8(&line[..len]).unwrap_or("");
@@ -34,7 +34,7 @@ async fn safe_mismatch_console(
                     );
                     let _ = usb.write_all(response.as_bytes()).await;
                     let _ = usb.write_all(b"\n").await;
-                    let _ = usb.flush().await;
+                    let _ = usb.flush_async().await;
                     len = 0;
                     continue;
                 }
@@ -70,7 +70,7 @@ async fn safe_mismatch_console(
                 response.push_str("}}}");
                 let _ = usb.write_all(response.as_bytes()).await;
                 let _ = usb.write_all(b"\n").await;
-                let _ = usb.flush().await;
+                let _ = usb.flush_async().await;
                 len = 0;
             } else if *byte != b'\r' && len < line.len() {
                 line[len] = *byte;

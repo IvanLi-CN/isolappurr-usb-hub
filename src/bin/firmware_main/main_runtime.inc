@@ -41,7 +41,7 @@
 
     // Initialize the preemptive scheduler used by esp-radio (+ embassy integrations).
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
     info!("boot: isolapurr-usb-hub starting (pd i2c coordinator)");
     info!(
@@ -113,7 +113,14 @@
     ) {
         #[cfg(feature = "net_http")]
         {
-            let usb_serial = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
+            let usb_serial = UsbSerialJtag::new(
+            peripherals.USB_DEVICE,
+            peripherals.GPIO20,
+            peripherals.GPIO19,
+            UsbConfig::default(),
+        )
+        .expect("USB serial/JTAG init")
+        .into_async();
             safe_mismatch_console(usb_serial, observed, Some(device_names)).await;
         }
         #[cfg(not(feature = "net_http"))]
@@ -528,7 +535,14 @@
         net::spawn_wifi_mdns_http(&_spawner, peripherals.WIFI, api_state, device_names, wifi_credentials);
     #[cfg(feature = "net_http")]
     {
-        let usb_serial = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
+        let usb_serial = UsbSerialJtag::new(
+            peripherals.USB_DEVICE,
+            peripherals.GPIO20,
+            peripherals.GPIO19,
+            UsbConfig::default(),
+        )
+        .expect("USB serial/JTAG init")
+        .into_async();
         let wifi_state = net_handles.as_ref().map(|handles| handles.wifi_state);
         _spawner.spawn(
             usb_console_task(usb_serial, api_state, Some(device_names), wifi_state).unwrap(),

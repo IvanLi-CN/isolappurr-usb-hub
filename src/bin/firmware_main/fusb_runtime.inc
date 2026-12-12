@@ -15,7 +15,7 @@
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
     esp_alloc::psram_allocator!(&psram);
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
     info!(
         "boot: tps-fusb profile={} (FUSB302 PHY + PD2 source policy)",
         board_profile::COMPILED_PROFILE_NAME
@@ -75,7 +75,14 @@
     if !matches!(compatibility, ProfileCompatibility::Match) {
         #[cfg(feature = "net_http")]
         {
-            let usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
+            let usb = UsbSerialJtag::new(
+            peripherals.USB_DEVICE,
+            peripherals.GPIO20,
+            peripherals.GPIO19,
+            UsbConfig::default(),
+        )
+        .expect("USB serial/JTAG init")
+        .into_async();
             safe_mismatch_console(usb, observed, Some(device_names)).await;
         }
         #[cfg(not(feature = "net_http"))]
@@ -90,7 +97,14 @@
     // the host while startup is blocked in CC detection.
     #[cfg(feature = "net_http")]
     {
-        let usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
+        let usb = UsbSerialJtag::new(
+            peripherals.USB_DEVICE,
+            peripherals.GPIO20,
+            peripherals.GPIO19,
+            UsbConfig::default(),
+        )
+        .expect("USB serial/JTAG init")
+        .into_async();
         _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names).unwrap());
     }
 

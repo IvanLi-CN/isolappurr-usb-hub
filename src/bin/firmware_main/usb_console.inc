@@ -15,7 +15,7 @@ async fn usb_console_task(
     let mut len = 0usize;
 
     loop {
-        let n = usb.read(&mut rx).await.ok().unwrap_or(0);
+        let n = usb.read_async(&mut rx).await.ok().unwrap_or(0);
         for byte in &rx[..n] {
             if *byte == b'\n' {
                 if len > 0 {
