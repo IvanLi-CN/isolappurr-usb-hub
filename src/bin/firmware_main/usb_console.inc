@@ -6,8 +6,6 @@ async fn usb_console_task(
     device_names: Option<&'static net::DeviceNames>,
     wifi_state: Option<&'static net::WifiStateMutex>,
 ) {
-    use embedded_io_async::Read as _;
-
     let mut rx = [0u8; 64];
     // Whole-config power JSONL writes can exceed 512 bytes once capability,
     // manual, and light-load settings are all present in one frame.

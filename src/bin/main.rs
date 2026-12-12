@@ -81,6 +81,8 @@ use isolapurr_firmware_core::identify::IdentifyState;
 use isolapurr_firmware_core::sw2303_power_gate::Sw2303PowerGate;
 #[cfg(feature = "board_tps_sw")]
 use isolapurr_usb_hub::buzzer::ledc::LedcBuzzer;
+#[cfg(feature = "board_tps_husb")]
+use isolapurr_usb_hub::buzzer::ledc::LedcBuzzer;
 #[cfg(feature = "board_tps_sw")]
 use isolapurr_usb_hub::display_ui::{
     ActiveLowBacklight, DASHBOARD_BG_RGB8, DisplayUi, EspHalSpinTimer, NormalUiPort,
@@ -125,6 +127,10 @@ use isolapurr_usb_hub::power_config::{PowerConfig, TpsMode};
 use isolapurr_usb_hub::prompt_tone::{
     DEFAULT_DUTY_PCT, DEFAULT_FREQ_HZ, ErrorKind, InitWarnReason, PromptToneManager, SafetyKind,
     SoundEvent,
+};
+#[cfg(feature = "board_tps_husb")]
+use isolapurr_usb_hub::prompt_tone::{
+    DEFAULT_DUTY_PCT, DEFAULT_FREQ_HZ, PromptToneManager, SoundEvent,
 };
 #[cfg(feature = "net_http")]
 use isolapurr_usb_hub::provisioning;

@@ -32,7 +32,9 @@
     let _p1_esp = Output::new(peripherals.GPIO5, Level::Low, OutputConfig::default());
     let _p1_en_n = Output::new(peripherals.GPIO16, Level::High, OutputConfig::default());
     let _blk = Output::new(peripherals.GPIO15, Level::High, OutputConfig::default());
-    let _buzzer = Output::new(peripherals.GPIO21, Level::Low, OutputConfig::default());
+    // Held low here so a mismatched board stays silent; the match-only path
+    // below turns this pin into the LEDC tone output.
+    let buzzer_pin = Output::new(peripherals.GPIO21, Level::Low, OutputConfig::default());
     let mut _gpio47 = Flex::new(peripherals.GPIO47);
     _gpio47.set_level(Level::High);
     _gpio47.set_output_enable(false);
@@ -114,7 +116,23 @@
     // writing either FUSB302 or the output power controller.
     drop(i2c1);
     _spawner.spawn(husb311_input_runtime_task(i2c0, _vin_en, _vin_sel).unwrap());
+
+    // Boot prompt tone. Only a verified match reaches this point, so the safe
+    // mismatch path above never sounds the buzzer.
+    let buzzer = LedcBuzzer::new_with_flex(peripherals.LEDC, buzzer_pin.into_flex())
+        .expect("buzzer LEDC init");
+    let mut prompt_tone = PromptToneManager::new(buzzer);
+    prompt_tone.notify(SoundEvent::InitDone);
+    info!(
+        "buzzer: prompt_tone default freq={}Hz duty={}%",
+        DEFAULT_FREQ_HZ, DEFAULT_DUTY_PCT
+    );
+
     loop {
-        Timer::after_millis(1_000).await;
+        let now_us = esp_hal::time::Instant::now()
+            .duration_since_epoch()
+            .as_micros();
+        prompt_tone.tick(core::time::Duration::from_micros(now_us));
+        Timer::after_millis(10).await;
     }
 }

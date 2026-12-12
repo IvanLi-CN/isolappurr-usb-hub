@@ -7,7 +7,7 @@ async fn safe_mismatch_console(
     discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
     device_names: Option<&'static net::DeviceNames>,
 ) -> ! {
-    use embedded_io_async::{Read as _, Write as _};
+    use embedded_io_async::Write as _;
     use isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json;
 
     let mut rx = [0u8; 64];

@@ -167,7 +167,6 @@ async fn main(_spawner: Spawner) {
     );
 
     let mut usb = usb.into_async();
-    use embedded_io_async::Read as _;
     let mut line = heapless::String::<256>::new();
     let mut rx = [0u8; 64];
     let mut next_emit = embassy_time::Instant::now();
