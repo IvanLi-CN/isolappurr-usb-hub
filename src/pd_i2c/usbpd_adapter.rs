@@ -46,6 +46,120 @@ impl SinkStatus {
 static SINK_STATUS: AtomicU8 = AtomicU8::new(SinkStatus::Detached as u8);
 static SINK_VBUS_NINE_VOLTS: AtomicU8 = AtomicU8::new(0);
 
+/// Whether the board can measure its own input voltage.
+///
+/// `tps-fusb` puts an INA226-derived comparator in front of the input path and
+/// confirms the rail before closing it. `tps-husb` has no input measurement at
+/// all, so the accepted PD contract is the only evidence available.
+#[cfg(feature = "board_tps_husb")]
+const INPUT_VOLTAGE_MEASURABLE: bool = false;
+#[cfg(not(feature = "board_tps_husb"))]
+const INPUT_VOLTAGE_MEASURABLE: bool = true;
+
+/// Where the HUSB311 sink path stopped, so a serial-only session can tell
+/// "no VBUS" from "VBUS seen but no Source_Capabilities".
+static PD_STAGE: AtomicU8 = AtomicU8::new(0);
+static PD_CC_BITS: AtomicU8 = AtomicU8::new(0);
+static PD_POWER_BITS: AtomicU8 = AtomicU8::new(0);
+static PD_ALERT_BITS: AtomicU16 = AtomicU16::new(0);
+static PD_SOFT_RESET: AtomicU8 = AtomicU8::new(0);
+static PD_RX_POLLS: AtomicU32 = AtomicU32::new(0);
+static PD_RX_COUNT: AtomicU8 = AtomicU8::new(0);
+static PD_ROLE_CTRL: AtomicU8 = AtomicU8::new(0);
+static PD_RX_DETECT: AtomicU8 = AtomicU8::new(0);
+static PD_ORIENTATION: AtomicU8 = AtomicU8::new(0);
+static PD_DRAINED: AtomicU8 = AtomicU8::new(0);
+
+pub fn pd_stage() -> &'static str {
+    match PD_STAGE.load(Ordering::Acquire) {
+        1 => "init_ok",
+        2 => "role_ok",
+        3 => "receive_ok",
+        4 => "policy_running",
+        5 => "vbus_seen",
+        6 => "source_caps_seen",
+        7 => "request_sent",
+        8 => "contract",
+        9 => "task_entry",
+        11 => "init_failed",
+        12 => "role_failed",
+        13 => "receive_failed",
+        14 => "rx_packet",
+        15 => "soft_reset_sent",
+        21 => "rx_error",
+        _ => "task_not_started",
+    }
+}
+
+pub fn pd_cc_bits() -> u8 {
+    PD_CC_BITS.load(Ordering::Acquire)
+}
+
+pub fn pd_power_bits() -> u8 {
+    PD_POWER_BITS.load(Ordering::Acquire)
+}
+
+pub fn pd_alert_bits() -> u16 {
+    PD_ALERT_BITS.load(Ordering::Acquire)
+}
+
+pub fn pd_soft_reset() -> &'static str {
+    match PD_SOFT_RESET.load(Ordering::Acquire) {
+        1 => "queued",
+        2 => "tx_success",
+        3 => "tx_failed",
+        4 => "tx_discarded",
+        5 => "tx_other",
+        6 => "write_error",
+        _ => "not_tried",
+    }
+}
+
+pub fn set_pd_soft_reset(value: u8) {
+    PD_SOFT_RESET.store(value, Ordering::Release);
+}
+
+pub fn pd_rx_polls() -> u32 {
+    PD_RX_POLLS.load(Ordering::Relaxed)
+}
+
+pub fn pd_rx_count() -> u8 {
+    PD_RX_COUNT.load(Ordering::Acquire)
+}
+
+pub fn pd_role_control() -> u8 {
+    PD_ROLE_CTRL.load(Ordering::Acquire)
+}
+
+pub fn pd_rx_detect() -> u8 {
+    PD_RX_DETECT.load(Ordering::Acquire)
+}
+
+pub fn set_pd_config(role: u8, rx_detect: u8) {
+    PD_ROLE_CTRL.store(role, Ordering::Release);
+    PD_RX_DETECT.store(rx_detect, Ordering::Release);
+}
+
+pub fn pd_orientation() -> u8 {
+    PD_ORIENTATION.load(Ordering::Acquire)
+}
+
+pub fn set_pd_orientation(value: u8) {
+    PD_ORIENTATION.store(value, Ordering::Release);
+}
+
+pub fn pd_drained() -> u8 {
+    PD_DRAINED.load(Ordering::Acquire)
+}
+
+pub fn set_pd_drained(value: usize) {
+    PD_DRAINED.store(value.min(255) as u8, Ordering::Release);
+}
+
+pub fn set_pd_stage(stage: u8) {
+    PD_STAGE.store(stage, Ordering::Release);
+}
+
 pub fn sink_status() -> SinkStatus {
     match SINK_STATUS.load(Ordering::Acquire) {
         1 => SinkStatus::SourceUnsupported,
@@ -93,13 +207,14 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
         self.selector.handle(InputEvent::Fault);
     }
 
-    async fn enable_usb_input(&mut self) {
+    async fn enable_usb_input(&mut self, contract_ok: bool) {
         self.vin_en.set_low();
         Timer::after_millis(5).await;
         self.vin_sel.set_high();
-        if SINK_VBUS_NINE_VOLTS.load(Ordering::Acquire) != 0 {
+        if contract_ok {
             self.vin_en.set_high();
             let _ = self.selector.handle(InputEvent::UsbContract9V1A);
+            set_pd_stage(8);
             set_sink_status(SinkStatus::Contract9V1A);
         } else {
             self.disable_input();
@@ -110,6 +225,7 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
 
 impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
     async fn inform(&mut self, source_capabilities: &SourceCapabilities) {
+        set_pd_stage(6);
         let usable = source_capabilities.pdos().iter().any(|pdo| {
             matches!(pdo, PowerDataObject::FixedSupply(fixed)
                 if fixed.voltage() == usbpd::units::ElectricPotential::new::<millivolt>(9_000)
@@ -122,6 +238,7 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
     }
 
     async fn request(&mut self, source_capabilities: &SourceCapabilities) -> PowerSource {
+        set_pd_stage(7);
         let voltage = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
         let current = usbpd::units::ElectricCurrent::new::<milliampere>(1_000);
         let usable = source_capabilities.pdos().iter().any(|pdo| {
@@ -155,8 +272,13 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
     }
 
     async fn transition_power(&mut self, _accepted: &PowerSource) {
-        if sink_status() == SinkStatus::Requesting9V1A {
-            self.enable_usb_input().await;
+        // The request is only ever made for 9 V / 1 A, so an accepted request
+        // means the source is moving to that contract. Boards with an input
+        // ADC also confirm the rail; the tps-husb input has none.
+        let measured = SINK_VBUS_NINE_VOLTS.load(Ordering::Acquire) != 0;
+        let contracted = sink_status() == SinkStatus::Requesting9V1A;
+        if contracted && (measured || !INPUT_VOLTAGE_MEASURABLE) {
+            self.enable_usb_input(true).await;
         } else {
             self.disable_input();
         }
@@ -322,6 +444,19 @@ where
             Err(_) => false,
         }
     }
+
+    /// Record the raw CC and power registers for the serial diagnostics view.
+    async fn refresh_status(&mut self) {
+        if let Ok(power) = self.phy.power_status().await {
+            PD_POWER_BITS.store(power.bits(), Ordering::Release);
+        }
+        if let Ok(cc) = self.phy.cc_status().await {
+            PD_CC_BITS.store(cc.bits(), Ordering::Release);
+        }
+        if let Ok(alert) = self.phy.alert().await {
+            PD_ALERT_BITS.store(alert.bits(), Ordering::Release);
+        }
+    }
 }
 
 impl<I2C> Driver for Husb311UsbpdDriver<I2C>
@@ -336,9 +471,11 @@ where
             return;
         }
         loop {
+            self.refresh_status().await;
             if self.vbus_present().await {
                 self.vbus_present = true;
                 info!("tps-husb U10 VBUS present comparator asserted");
+                set_pd_stage(5);
                 set_sink_status(SinkStatus::Detached);
                 return;
             }
@@ -348,8 +485,18 @@ where
 
     async fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, DriverRxError> {
         loop {
+            let polls = PD_RX_POLLS.fetch_add(1, Ordering::Relaxed);
+            if polls % 25 == 0 {
+                if let Ok(count) = self.phy.rx_byte_count().await {
+                    PD_RX_COUNT.store(count, Ordering::Release);
+                }
+                if let Ok(alert) = self.phy.alert().await {
+                    PD_ALERT_BITS.store(alert.bits(), Ordering::Release);
+                }
+            }
             match self.phy.receive().await {
                 Ok(Some(packet)) => {
+                    set_pd_stage(14);
                     let header = packet.header().to_le_bytes();
                     let payload = packet.payload();
                     if 2 + payload.len() > buffer.len() {
@@ -362,6 +509,7 @@ where
                 }
                 Ok(None) => Timer::after_millis(2).await,
                 Err(_) => {
+                    set_pd_stage(21);
                     set_sink_status(SinkStatus::Fault);
                     return Err(DriverRxError::Discarded);
                 }

@@ -96,12 +96,15 @@ where
         self.write8(Register::SoftReset, SOFT_RESET_ASSERT).await
     }
 
-    /// Restart the controller and apply the documented reset state.
+    /// Apply the documented reset state without touching an undocumented register.
     ///
-    /// The port is left presenting open CC with every alert enabled and nothing received. This
-    /// call does not wait for initialization to finish; see [`Self::soft_reset`].
+    /// The port is left presenting open CC with every alert enabled and nothing received.
+    /// Power-on reset is the only reset this part documents; see [`Self::soft_reset`] for the
+    /// vendor-area write that not every revision answers.
     pub async fn init(&mut self) -> Result<(), Error<I2C::Error>> {
-        self.soft_reset().await?;
+        // The published register table ends at 0x6F and documents no reset
+        // register, so `init` must not depend on the vendor-area 0xA0 write.
+        // Recovering a wedged part needs a power cycle on this chip.
         self.set_role_control(RoleControl::OPEN).await?;
         self.set_receive_detect(ReceiveSopMask::NONE).await?;
         self.clear_alert(Alert::ALL).await?;
@@ -283,6 +286,51 @@ where
         ))
     }
 
+    /// Read the receive-buffer byte count without consuming a message.
+    pub async fn rx_byte_count(&mut self) -> Result<u8, Error<I2C::Error>> {
+        self.read8(Register::RxByteCount).await
+    }
+
+    /// Discard a message left in the receive buffer by a previous session.
+    ///
+    /// The part will not answer PD traffic until the buffer is consumed and
+    /// `Alert[2]` is cleared, so start-up must drain whatever is already there.
+    pub async fn drain_rx(&mut self) -> Result<usize, Error<I2C::Error>> {
+        let mut drained = 0usize;
+        while drained < 8 {
+            let count = usize::from(self.read8(Register::RxByteCount).await?);
+            if count == 0 {
+                break;
+            }
+            if count > RX_BUFFER_BYTES {
+                break;
+            }
+            let mut buffer = [0u8; RX_BUFFER_BYTES];
+            self.i2c
+                .write_read(
+                    self.address,
+                    &[Register::RxBufFrameType.address()],
+                    &mut buffer[..count],
+                )
+                .await
+                .map_err(Error::I2c)?;
+            self.clear_alert(Alert::RX_SOP_MESSAGE.union(Alert::RX_BUFFER_OVERFLOW))
+                .await?;
+            drained += 1;
+        }
+        Ok(drained)
+    }
+
+    /// Read back the CC termination configuration.
+    pub async fn role_control(&mut self) -> Result<u8, Error<I2C::Error>> {
+        self.read8(Register::RoleControl).await
+    }
+
+    /// Read back which frame types the receiver accepts.
+    pub async fn receive_detect(&mut self) -> Result<u8, Error<I2C::Error>> {
+        self.read8(Register::ReceiveDetect).await
+    }
+
     /// Take the buffered received message, if the receive buffer holds one.
     ///
     /// The receive alert is not cleared here: clear [`Alert::RX_SOP_MESSAGE`] once the message has
@@ -311,6 +359,12 @@ where
 
         let frame =
             FrameType::from_bits(buffer[0]).ok_or(ReceiveError::InvalidFrameType(buffer[0]))?;
+        // The datasheet requires the TCPM to release the receive buffer by
+        // writing Alert[2] (RX_SOP_MSG_STATUS). Until that write lands the part
+        // refuses to respond to any further PD message, so a missed release
+        // stalls the whole port.
+        self.clear_alert(Alert::RX_SOP_MESSAGE.union(Alert::RX_BUFFER_OVERFLOW))
+            .await?;
         if count < RX_MIN_HEADER_BYTES {
             // A reset frame carries no message header and no payload.
             return Ok(Some(PdPacket::from_buffer(

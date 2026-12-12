@@ -55,6 +55,7 @@ use embassy_time::Timer;
 use esp_hal::clock::CpuClock;
 #[cfg(feature = "board_tps_sw")]
 use esp_hal::dma::aligned::DmaAlignedMut;
+#[cfg(feature = "board_tps_sw")]
 use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
 #[cfg(feature = "board_tps_sw")]
 use esp_hal::dma_buffers;

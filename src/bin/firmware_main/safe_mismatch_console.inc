@@ -64,8 +64,19 @@ async fn safe_mismatch_console(
                 );
                 let _ = write!(
                     response,
-                    ",\"pd\":{{\"inputSink\":\"{}\"}}",
+                    ",\"pd\":{{\"inputSink\":\"{}\",\"stage\":\"{}\",\"cc\":\"0x{:02x}\",\"power\":\"0x{:02x}\",\"alert\":\"0x{:04x}\",\"softReset\":\"{}\",\"orientation\":{},\"drained\":{},\"rxPolls\":{},\"rxCount\":{},\"roleCtrl\":\"0x{:02x}\",\"rxDetect\":\"0x{:02x}\"}}",
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::sink_status().as_str(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_stage(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_cc_bits(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_power_bits(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_alert_bits(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_soft_reset(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_orientation(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_drained(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_polls(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_count(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_role_control(),
+                    isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_detect(),
                 );
                 response.push_str("}}}");
                 let _ = usb.write_all(response.as_bytes()).await;
@@ -136,39 +147,116 @@ async fn fusb_input_runtime_task(
 /// must end this task with the input path disabled, never take down the task
 /// that exposes the physical board identity.
 #[cfg(feature = "board_tps_husb")]
+/// Queue one SOP control message and report the transmit outcome as a code:
+/// 1 = queued without a result, 2 = GoodCRC, 3 = failed, 4 = discarded,
+/// 6 = bus write error, 7 = malformed packet.
+async fn send_pd_message<I2C>(
+    phy: &mut husb311::Husb311<I2C>,
+    header: u16,
+    payload: &[u8],
+) -> u8
+where
+    I2C: embedded_hal_async::i2c::I2c,
+{
+    let Ok(packet) = husb311::PdPacket::new(husb311::FrameType::Sop, header, payload) else {
+        return 7;
+    };
+    match phy.transmit(&packet).await {
+        Ok(()) => {
+            for _ in 0..60 {
+                if let Ok(Some(result)) = phy.take_transmit_result().await {
+                    return match result {
+                        husb311::TransmitResult::Success => 2,
+                        husb311::TransmitResult::Failed => 3,
+                        husb311::TransmitResult::Discarded => 4,
+                    };
+                }
+                Timer::after_millis(2).await;
+            }
+            1
+        }
+        Err(_) => 6,
+    }
+}
+
+#[cfg(feature = "board_tps_husb")]
 #[embassy_executor::task]
 async fn husb311_input_runtime_task(
     i2c: I2cAllowlist<I2c<'static, esp_hal::Async>>,
     vin_en: Output<'static>,
     vin_sel: Output<'static>,
 ) {
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(9);
     let mut phy = husb311::Husb311::new(i2c);
     if let Err(error) = phy.init().await {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(11);
         defmt::warn!(
             "tps-husb U10 TCPC init failed: {:?}",
             defmt::Debug2Format(&error)
         );
         return;
     }
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(1);
     if let Err(error) = phy.set_role_control(husb311::RoleControl::SINK).await {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(12);
         defmt::warn!(
             "tps-husb U10 sink termination failed: {:?}",
             defmt::Debug2Format(&error)
         );
         return;
     }
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(2);
     let receive = husb311::ReceiveSopMask {
         sop: true,
         hard_reset: true,
         ..husb311::ReceiveSopMask::NONE
     };
     if let Err(error) = phy.set_receive_detect(receive).await {
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(13);
         defmt::warn!(
             "tps-husb U10 receive enable failed: {:?}",
             defmt::Debug2Format(&error)
         );
         return;
     }
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(3);
+
+    {
+        let role = phy.role_control().await.unwrap_or(0xff);
+        let rx = phy.receive_detect().await.unwrap_or(0xff);
+        isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_config(role, rx);
+    }
+
+    // A message left in the receive buffer by an earlier session blocks every
+    // later exchange until the buffer is consumed and Alert[2] is cleared.
+    let drained = phy.drain_rx().await.unwrap_or(0);
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_drained(drained);
+
+    // The BMC transmitter follows TCPC_CONTROL.PLUG_ORIENT, and CC_STATUS
+    // names the attached pin, so the orientation is read rather than guessed.
+    let orientation = match phy.cc_status().await {
+        Ok(cc) => cc.plug_orientation(),
+        Err(_) => None,
+    };
+    let orientation = orientation.unwrap_or(false);
+    let _ = phy.set_plug_orientation(orientation).await;
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_orientation(u8::from(orientation));
+
+    let _ = phy
+        .set_message_header_info(husb311::MessageHeaderInfo {
+            power_role: husb311::PowerRole::Sink,
+            data_role: husb311::DataRole::Ufp,
+            pd_revision: husb311::PdRevision::Rev20,
+            cable_plug: false,
+        })
+        .await;
+    // A source advertises once per attach. If that window closed before this
+    // firmware was listening, the sink engine would wait forever, so restart
+    // the protocol with a Soft Reset. It does not disturb VBUS, and it also
+    // resets both message-ID counters, which is why the engine's own first
+    // message starts clean.
+    let soft_reset = send_pd_message(&mut phy, 0x004D, &[]).await;
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_soft_reset(soft_reset);
 
     let driver = isolapurr_usb_hub::pd_i2c::usbpd_adapter::Husb311UsbpdDriver::new(phy);
     let dpm = isolapurr_usb_hub::pd_i2c::usbpd_adapter::FixedNineVoltSinkDpm::new(vin_en, vin_sel);
@@ -177,6 +265,7 @@ async fn husb311_input_runtime_task(
         isolapurr_usb_hub::pd_i2c::usbpd_adapter::EmbassyUsbPdTimer,
         _,
     > = usbpd::sink::policy_engine::Sink::new(driver, dpm);
+    isolapurr_usb_hub::pd_i2c::usbpd_adapter::set_pd_stage(4);
     if let Err(error) = sink.run().await {
         defmt::warn!(
             "tps-husb U10 sink policy stopped: {:?}",

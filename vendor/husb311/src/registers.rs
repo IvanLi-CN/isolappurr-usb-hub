@@ -289,9 +289,12 @@ pub(crate) const ALERT_CC_STATUS: u16 = 1 << 0;
 pub(crate) const ALERT_POWER_STATUS: u16 = 1 << 1;
 pub(crate) const ALERT_RX_SOP_MSG_STATUS: u16 = 1 << 2;
 pub(crate) const ALERT_RX_HARD_RESET: u16 = 1 << 3;
-pub(crate) const ALERT_TX_FAIL: u16 = 1 << 4;
-pub(crate) const ALERT_TX_DISCARD: u16 = 1 << 5;
+// HUSB311 ALERTL layout (datasheet Table 7): bit 6 is a successful transmit,
+// bit 5 a discarded one, bit 4 a failed one. This differs from the generic
+// TCPC ordering used by Linux `tcpci.h`.
 pub(crate) const ALERT_TX_SUCCESS: u16 = 1 << 6;
+pub(crate) const ALERT_TX_DISCARD: u16 = 1 << 5;
+pub(crate) const ALERT_TX_FAIL: u16 = 1 << 4;
 // Bit 7 of `ALERTL` and bit 0 of `ALERTH` are reserved, and the documentation marks both
 // voltage-alarm mask bits not supported, so no voltage alarm is modelled.
 pub(crate) const ALERT_FAULT: u16 = 1 << 9;

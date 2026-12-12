@@ -295,6 +295,34 @@ impl CcStatus {
         observe(self.cc1, pull)
     }
 
+    /// Which CC pin carries the cable, as the BMC transmitter must follow.
+    ///
+    /// `TCPC_CONTROL.PLUG_ORIENT` selects the monitored pin, so a frame sent
+    /// with the wrong value never reaches the partner. A single attached pin
+    /// decides the orientation; anything else is ambiguous and returns `None`.
+    pub const fn plug_orientation(self) -> Option<bool> {
+        match (self.cc1 != 0, self.cc2 != 0) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Reassemble the raw `CC_STATUS` register value for diagnostics.
+    pub const fn bits(self) -> u8 {
+        let connect = if matches!(self.connect_result, ConnectResult::Rd) {
+            CC_STATUS_CONNECT_RESULT
+        } else {
+            0
+        };
+        let look4 = if self.look4connection_pending {
+            CC_STATUS_LOOK4CONNECTION
+        } else {
+            0
+        };
+        self.cc1 | (self.cc2 << 2) | connect | look4
+    }
+
     /// Decode what CC2 observed, given the pull this port presents on CC2.
     pub const fn cc2(self, pull: CcPull) -> CcObservation {
         observe(self.cc2, pull)

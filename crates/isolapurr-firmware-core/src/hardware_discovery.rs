@@ -317,14 +317,14 @@ impl HardwareCapabilities {
                 pd2_5v_source: true,
                 source_rp_default: true,
             },
-            // The `tps-husb` input TCPC is a HUSB311 driven by the MCU TCPM.
-            // That firmware has no PD runtime, input meter, or fixed sink yet,
-            // so every other capability stays off.
+            // The `tps-husb` input TCPC is a HUSB311 driven by the MCU TCPM,
+            // which negotiates a fixed 9 V / 1 A sink contract. The board has
+            // no input meter and no downstream source policy.
             HardwareProfile::TpsHusb => Self {
                 dual_fusb302: false,
                 husb311_input_tcpc: true,
                 ina226_input_meter: false,
-                fixed_9v_sink: false,
+                fixed_9v_sink: true,
                 pd2_5v_source: false,
                 source_rp_default: false,
             },
