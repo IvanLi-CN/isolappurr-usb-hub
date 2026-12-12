@@ -940,6 +940,7 @@ include!("net/http.rs");
 include!("net/http_port_data.inc");
 
 include!("net/names_config.rs");
+include!("net/input_pd_json.inc");
 
 #[cfg(test)]
 mod tests {
