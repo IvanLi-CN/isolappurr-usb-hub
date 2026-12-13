@@ -1,0 +1,30 @@
+name: perm check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  with-write:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          code=$(curl -sS -o /tmp/b -w '%{http_code}' -H "Authorization: token ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=1")
+          echo "http=$code"
+          head -c 200 /tmp/b; echo
+  without-write:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          code=$(curl -sS -o /tmp/b -w '%{http_code}' -H "Authorization: token ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=1")
+          echo "http=$code"
+          head -c 200 /tmp/b; echo
