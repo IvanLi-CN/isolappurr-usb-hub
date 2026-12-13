@@ -212,9 +212,10 @@ Plan `#0008` 引入 Desktop App；CLI/devd alignment 后，桌面壳定位为 GU
 
 ### GitHub Pages
 
-- 默认 owner-facing GitHub Pages 公开面只由 stable release 路径更新：`.github/workflows/release.yml` 会在 `channel:stable` 合并后创建/复用 draft release、单次构建 public `web/dist`、用同一构建同时上传 release web asset 并部署 Pages，确认 Pages 成功后才发布 release。
+- 发布是手动操作：`.github/workflows/release.yml` 只由 `workflow_dispatch` 触发，唯一的 `target` 输入接受 `patch`、`minor`、`major`，或完整版本（例如 `0.13.0`、`0.13.0-dev.1`）。版本由执行端按最近一个正式 release 解析，不从 PR label、文件名或合并顺序推断。
+- 发布 source 固定为触发时所在的 `main` 提交；触发后 `main` 再前进不影响本次发布。正式版本会创建 draft release、单次构建 public `web/dist`、用同一构建上传 release web asset 并部署 Pages，确认 Pages 成功后才发布 release。
+- 带 prerelease 标识的版本只发布 prerelease 与资产，不更新 latest，也不更新默认 GitHub Pages 公开面。
 - `.github/workflows/pages.yml` 现在只承担 `Pages / PR build` 检查，以及 `workflow_dispatch(release_tag=...)` 的 stable backfill；它不会在普通 `push main` 时直接重建并覆盖默认公开站点。
-- `channel:dev` 仍可发布 prerelease 与资产，但不会更新默认 GitHub Pages 公开面。
 - 说明：为了支持 SPA 路由的“刷新/直达”，构建产物会额外生成 `web/dist/404.html`。
 
 ## 许可证
