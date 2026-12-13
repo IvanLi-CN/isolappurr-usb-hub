@@ -1,44 +1,48 @@
 name: perm check
 on:
+  workflow_dispatch:
   push:
     branches:
       - th/perm-diagnostic
 permissions:
   contents: read
 jobs:
-  replicate:
+  job-level-write:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Replicate ensure-release-shell
+      - name: Probe create release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: perm-probe-gh-${{ github.run_id }}
-          TARGET_SHA: ${{ github.sha }}
-          IS_PRERELEASE: "true"
+          TAG: perm-probe-job-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          set -euo pipefail
-          echo "--- gh version"
-          gh --version | head -1
-          echo "--- GET releases"
-          if gh api "/repos/${GITHUB_REPOSITORY}/releases?per_page=200" > releases.json; then
-            echo "GET ok count=$(jq 'length' releases.json)"
-          else
-            echo "GET FAILED rc=$?"
+          set -uo pipefail
+          echo "event=${GITHUB_EVENT_NAME}"
+          out=$(curl -sS -o /tmp/b -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases" \
+            -d "{\"tag_name\":\"${TAG}\",\"target_commitish\":\"${GITHUB_SHA}\",\"name\":\"${TAG}\",\"draft\":true,\"prerelease\":true,\"body\":\"probe\"}")
+          echo "job-level post=$out"
+          head -c 200 /tmp/b; echo
+          id=$(python3 -c 'import json;print(json.load(open("/tmp/b")).get("id",""))' 2>/dev/null)
+          if [ -n "$id" ]; then
+            curl -sS -o /dev/null -w 'delete=%{http_code}\n' -X DELETE -H "Authorization: token ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${id}"
           fi
-          echo "--- POST release"
-          body="probe body."
-          if gh api -X POST "/repos/${GITHUB_REPOSITORY}/releases" \
-              -f tag_name="$RELEASE_TAG" \
-              -f target_commitish="$TARGET_SHA" \
-              -f name="$RELEASE_TAG" \
-              -F draft=true \
-              -F prerelease="$IS_PRERELEASE" \
-              -f body="$body" > created.json 2> err.txt; then
-            echo "POST ok id=$(jq -r '.id' created.json)"
-            gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/releases/$(jq -r '.id' created.json)" && echo "DELETE ok"
-          else
-            echo "POST FAILED rc=$?"
-            cat err.txt
-          fi
+  workflow-level-read:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Probe create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: perm-probe-read-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          out=$(curl -sS -o /tmp/b -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases" \
+            -d "{\"tag_name\":\"${TAG}\",\"target_commitish\":\"${GITHUB_SHA}\",\"name\":\"${TAG}\",\"draft\":true,\"prerelease\":true,\"body\":\"probe\"}")
+          echo "inherited-read post=$out"
+          head -c 160 /tmp/b; echo
