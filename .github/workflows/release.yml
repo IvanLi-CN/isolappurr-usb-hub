@@ -27,6 +27,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       isPrerelease: ${{ steps.version.outputs.isPrerelease }}
       targetSha: ${{ steps.source.outputs.source_sha }}
+      released: ${{ steps.version.outputs.released }}
     steps:
       - name: Checkout release policy
         uses: actions/checkout@v4
@@ -65,13 +66,16 @@ jobs:
           fi
           printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
 
-      - name: List existing releases
+      - name: List existing releases and tags
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api \
             -H "Accept: application/vnd.github+json" \
             "/repos/${GITHUB_REPOSITORY}/releases?per_page=200" > releases.json
+          gh api \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" > tags.json
 
       - name: Resolve canonical version
         id: version
@@ -81,6 +85,7 @@ jobs:
           python3 .github/scripts/manual_release.py resolve \
             --target "$INPUT_TARGET" \
             --releases-json-file releases.json \
+            --tags-json-file tags.json \
             --source-sha "${{ steps.source.outputs.source_sha }}" \
             --out release-intent.json \
             --github-output "$GITHUB_OUTPUT"
@@ -92,9 +97,21 @@ jobs:
           path: release-intent.json
           if-no-files-found: error
 
+  already-released:
+    name: report an idempotent retry
+    if: needs.intent.result == 'success' && needs.intent.outputs.released == 'true'
+    needs: intent
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report
+        run: |
+          echo "Release ${{ needs.intent.outputs.tag }} already exists at ${{ needs.intent.outputs.targetSha }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "This dispatch is an idempotent retry: the identity is complete and nothing is rebuilt."
+
+
   stable-draft:
     name: prepare stable draft release
-    if: needs.intent.result == 'success' && needs.intent.outputs.channel == 'stable'
+    if: needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && needs.intent.outputs.channel == 'stable'
     needs: intent
     runs-on: ubuntu-24.04
     permissions:
@@ -148,7 +165,7 @@ jobs:
 
   host-tools:
     name: host tools (${{ matrix.slug }})
-    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -245,7 +262,7 @@ jobs:
 
   firmware:
     name: firmware release build
-    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -314,7 +331,7 @@ jobs:
 
   web-dist:
     name: web release dist
-    if: always() && needs.intent.result == 'success' && needs.firmware.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && needs.firmware.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -419,7 +436,7 @@ jobs:
 
   desktop:
     name: desktop (${{ matrix.slug }})
-    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -576,6 +593,7 @@ jobs:
     name: upload release assets
     if: >-
       always() && needs.intent.result == 'success' &&
+      needs.intent.outputs.released != 'true' &&
       needs.host-tools.result == 'success' && needs.firmware.result == 'success' &&
       needs.web-dist.result == 'success' && needs.desktop.result == 'success'
     needs:
@@ -733,7 +751,7 @@ jobs:
 
   stable-pages:
     name: deploy stable public site
-    if: needs.intent.result == 'success' && needs.intent.outputs.channel == 'stable'
+    if: needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && needs.intent.outputs.channel == 'stable'
     needs:
       - intent
       - web-dist
@@ -756,7 +774,7 @@ jobs:
 
   publish:
     name: publish GitHub release
-    if: always() && needs.intent.result == 'success' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')
     needs:
       - intent
       - upload-assets

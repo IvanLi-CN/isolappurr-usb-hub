@@ -66,6 +66,38 @@ class ManualReleaseTest(unittest.TestCase):
     def test_first_release_requires_an_explicit_version(self) -> None:
         self.assertEqual(manual_release.resolve("0.1.0", [])["tag"], "v0.1.0")
 
+    def test_same_source_retry_is_idempotent(self) -> None:
+        releases = [release("v0.12.6"), release("v0.12.7")]
+        result = manual_release.resolve(
+            "0.12.7",
+            releases,
+            source_sha="abc123",
+            tag_shas={"v0.12.7": "abc123"},
+        )
+        self.assertTrue(result["released"])
+        self.assertEqual(result["tag"], "v0.12.7")
+
+    def test_retry_from_a_different_source_is_a_conflict(self) -> None:
+        releases = [release("v0.12.6"), release("v0.12.7")]
+        with self.assertRaises(ValueError):
+            manual_release.resolve(
+                "0.12.7",
+                releases,
+                source_sha="def456",
+                tag_shas={"v0.12.7": "abc123"},
+            )
+
+    def test_a_draft_is_never_reported_as_released(self) -> None:
+        releases = [release("v0.12.6"), release("v0.12.7", draft=True)]
+        with self.assertRaises(ValueError):
+            manual_release.resolve(
+                "0.12.7",
+                releases,
+                source_sha="abc123",
+                tag_shas={"v0.12.7": "abc123"},
+            )
+
+
     def test_unsupported_targets_are_rejected(self) -> None:
         for target in ("", "minor2", "latest", "0.13", "0.13.0.1"):
             with self.assertRaises(ValueError):
