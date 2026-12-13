@@ -8,6 +8,9 @@ logs/
 
 # Rust build artifacts
 **/target/
+# The vendored library crates are standalone workspaces; their lock files are
+# build byproducts, not inputs.
+vendor/husb311/Cargo.lock
 
 # Local hardware port cache (never commit)
 .esp32-port

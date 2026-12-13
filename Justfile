@@ -29,12 +29,21 @@ firmware-core-test:
 	@host="$(rustc +stable -vV | sed -n 's/^host: //p')"; \
 	cargo +stable test --manifest-path {{ROOT}}/crates/isolapurr-firmware-core/Cargo.toml --target "$host"
 
+# The vendored HUSB311 driver carries local fixes and ships in the image, so
+# both of its API modes are part of the gate. The crate is its own workspace,
+# and --target overrides the parent .cargo/config.toml esp32s3 default.
+husb311-test:
+	@host="$(rustc +stable -vV | sed -n 's/^host: //p')"; \
+	cargo +stable test --manifest-path {{ROOT}}/vendor/husb311/Cargo.toml --target "$host" && \
+	cargo +stable test --manifest-path {{ROOT}}/vendor/husb311/Cargo.toml --target "$host" --features async
+
 firmware-check:
 	just build-profile board_tps_sw
 	just build-profile board_tps_fusb
 	just build-profile board_tps_husb
 	just build-probe
 	just firmware-core-test
+	just husb311-test
 	just host-tools-test
 
 firmware-artifacts:

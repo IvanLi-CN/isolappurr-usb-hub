@@ -27,9 +27,12 @@ this directory would silently revert them:
 | `src/driver.rs` | `init()` no longer writes the vendor-area `SoftReset` (`0xA0`); the write is now a separate opt-in `soft_reset()` | The published register table ends at `0x6F` and documents no reset register; the write made `init()` fail on a part that does not answer it |
 | `src/driver.rs`, `src/types.rs` | Transmit-result classification keeps the latched TX bits separate and reports the strongest result | `TX_SUCCESS`, `TX_DISCARDED` and `TX_FAILED` are latched; treating them as one live state misreported delivered frames as failures |
 | `src/registers.rs` | `Alert` bit values follow the datasheet (`1<<6` success, `1<<5` discard, `1<<4` fail) | The driver had these wrong, so every send was classified against the wrong bit |
+| `tests/driver.rs` | Sync-mode expectations match the fixes above and the receive path's alert release | The suite still asserted the removed reset write, the inverted TX classification, and omitted the `Alert[2]` clear that unblocks the part |
+| `Cargo.toml` | Empty `[workspace]` table | Without it the crate inherits this repository's workspace, and `cargo test` inside `vendor/` refuses to run |
 
 When refreshing, re-apply these fixes (or upstream them first) and update this
 table. Check with `rg -n 'must not depend on the vendor-area' vendor/husb311`.
+Both API modes are gated: `just husb311-test` runs the sync and async suites.
 
 To move to a published crate, do all of the following in one change:
 

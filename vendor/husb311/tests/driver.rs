@@ -147,9 +147,10 @@ fn identity_does_not_accept_the_vendor_low_byte_alone() {
 
 #[cfg(not(feature = "async"))]
 #[test]
-fn init_resets_then_leaves_open_cc_with_every_alert_enabled() {
+fn init_leaves_open_cc_with_every_alert_enabled_without_a_reset_write() {
+    // The published register table documents no reset register, so init must
+    // not depend on the vendor-area 0xA0 write.
     let expectations = [
-        write8(SOFT_RESET, 1),
         write8(ROLE_CONTROL, RoleControl::OPEN.bits()),
         write8(RECEIVE_DETECT, ReceiveSopMask::NONE.bits()),
         write16(ALERT, Alert::ALL.bits()),
@@ -266,7 +267,14 @@ fn take_transmit_result_classifies_each_outcome_and_clears_the_flags() {
         (Alert::TX_FAILED, TransmitResult::Failed),
         (
             Alert::TX_SUCCEEDED.union(Alert::TX_FAILED),
-            TransmitResult::Failed,
+            // The bits latch independently, so a stale failure sits beside
+            // this frame's success. Success has to win; reading the pair as a
+            // failure drives the sink into a needless Hard Reset loop.
+            TransmitResult::Success,
+        ),
+        (
+            Alert::TX_SUCCEEDED.union(Alert::TX_DISCARDED),
+            TransmitResult::Success,
         ),
     ];
 
@@ -313,6 +321,12 @@ fn receive_reads_only_the_reported_byte_count() {
             vec![RX_BUF_FRAME_TYPE],
             vec![0, 0x00, 0x10, 1, 2, 3, 4],
         ),
+        write16(
+            ALERT,
+            Alert::RX_SOP_MESSAGE
+                .union(Alert::RX_BUFFER_OVERFLOW)
+                .bits(),
+        ),
     ];
     let bus = I2cMock::new(&expectations);
     let mut driver = Husb311::new(bus);
@@ -330,6 +344,12 @@ fn receive_accepts_a_headerless_reset_frame() {
     let expectations = [
         read8(RX_BYTE_COUNT, 1),
         I2cTransaction::write_read(DEFAULT_ADDRESS, vec![RX_BUF_FRAME_TYPE], vec![5]),
+        write16(
+            ALERT,
+            Alert::RX_SOP_MESSAGE
+                .union(Alert::RX_BUFFER_OVERFLOW)
+                .bits(),
+        ),
     ];
     let bus = I2cMock::new(&expectations);
     let mut driver = Husb311::new(bus);
@@ -375,6 +395,12 @@ fn receive_rejects_an_unaligned_payload() {
             DEFAULT_ADDRESS,
             vec![RX_BUF_FRAME_TYPE],
             vec![0, 0x00, 0x10, 0x00],
+        ),
+        write16(
+            ALERT,
+            Alert::RX_SOP_MESSAGE
+                .union(Alert::RX_BUFFER_OVERFLOW)
+                .bits(),
         ),
     ];
     let bus = I2cMock::new(&expectations);
