@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import sys
 import unittest
 
 
@@ -9,6 +10,7 @@ SCRIPT = ROOT / ".github" / "scripts" / "manual_release.py"
 spec = importlib.util.spec_from_file_location("manual_release", SCRIPT)
 assert spec and spec.loader
 manual_release = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = manual_release
 spec.loader.exec_module(manual_release)
 
 
