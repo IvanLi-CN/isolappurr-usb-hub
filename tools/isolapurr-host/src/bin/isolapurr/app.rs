@@ -259,5 +259,5 @@ async fn handle_input(devd: &DevdClient, command: InputCommand) -> anyhow::Resul
     let device_id = resolve_usb_device(&selector, &devd.endpoint)?.device;
     let mut payload = params.unwrap_or_else(|| json!({}));
     payload["device_id"] = json!(device_id);
-    devd_ipc_call(devd, method, payload).await
+    unwrap_device_success_result(devd_ipc_call(devd, method, payload).await?)
 }

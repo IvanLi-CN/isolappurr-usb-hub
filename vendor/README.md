@@ -18,6 +18,19 @@ build the same reproducibility without requiring the publish step.
 
 It is dual-licensed `MIT OR Apache-2.0`; both license texts are kept here.
 
+**This copy is not a verbatim upstream snapshot.** These files carry local
+fixes that upstream `29f0fd9` does not have, so copying the upstream tree over
+this directory would silently revert them:
+
+| File | Change | Why |
+| --- | --- | --- |
+| `src/driver.rs` | `init()` no longer writes the vendor-area `SoftReset` (`0xA0`); the write is now a separate opt-in `soft_reset()` | The published register table ends at `0x6F` and documents no reset register; the write made `init()` fail on a part that does not answer it |
+| `src/driver.rs`, `src/types.rs` | Transmit-result classification keeps the latched TX bits separate and reports the strongest result | `TX_SUCCESS`, `TX_DISCARDED` and `TX_FAILED` are latched; treating them as one live state misreported delivered frames as failures |
+| `src/registers.rs` | `Alert` bit values follow the datasheet (`1<<6` success, `1<<5` discard, `1<<4` fail) | The driver had these wrong, so every send was classified against the wrong bit |
+
+When refreshing, re-apply these fixes (or upstream them first) and update this
+table. Check with `rg -n 'must not depend on the vendor-area' vendor/husb311`.
+
 To move to a published crate, do all of the following in one change:
 
 1. Publish `husb311` to crates.io.
