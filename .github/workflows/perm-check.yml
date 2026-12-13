@@ -1,6 +1,8 @@
 name: perm check
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - th/perm-diagnostic
 permissions:
   contents: read
 jobs:
