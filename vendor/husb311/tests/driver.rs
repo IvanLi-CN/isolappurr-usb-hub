@@ -13,7 +13,8 @@ use husb311::{
     VENDOR_ID,
 };
 
-/// Soft reset lives in the vendor block; the async smoke test writes it too.
+/// Soft reset lives in the vendor block; only the async smoke test writes it.
+#[cfg(feature = "async")]
 const SOFT_RESET: u8 = 0xa0;
 /// The receive byte count is read by both the sync and async receive paths.
 const RX_BYTE_COUNT: u8 = 0x30;
