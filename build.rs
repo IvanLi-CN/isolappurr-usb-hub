@@ -1,8 +1,18 @@
 fn main() {
     linker_be_nice();
+    configure_board_profile();
     println!("cargo:rustc-link-arg=-Tdefmt.x");
-    // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
-    println!("cargo:rustc-link-arg=-Tlinkall.x");
+    // Build scripts run once per package, not once per binary. Use target-
+    // scoped directives so the recovery probe gets its all-RAM linker script
+    // while the application keeps the standard script ordering.
+    println!("cargo:rustc-link-arg-bin=isolapurr-usb-hub=-Tlinkall.x");
+    // The probe is a flash app, so it uses the same flash layout as the
+    // application; the old RAM-only layout kept its segments out of flash.
+    println!("cargo:rustc-link-arg-bin=board-topology-probe=-Tlinkall.x");
+    println!(
+        "cargo:rustc-link-arg-bin=board-topology-probe=-T{}/ld/boot_literals.x",
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
+    );
 
     // Re-run when local metadata changes.
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
@@ -28,6 +38,31 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PROFILE");
 
     inject_build_metadata();
+}
+
+fn configure_board_profile() {
+    let tps_sw = std::env::var_os("CARGO_FEATURE_BOARD_TPS_SW").is_some();
+    let tps_fusb = std::env::var_os("CARGO_FEATURE_BOARD_TPS_FUSB").is_some();
+    let tps_husb = std::env::var_os("CARGO_FEATURE_BOARD_TPS_HUSB").is_some();
+    let enabled = [tps_sw, tps_fusb, tps_husb]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+    let profile = match (enabled, tps_sw, tps_fusb, tps_husb) {
+        (1, true, _, _) => "tps-sw",
+        (1, _, true, _) => "tps-fusb",
+        (1, _, _, true) => "tps-husb",
+        (0, ..) => panic!(
+            "exactly one board profile is required; enable one of --features board_tps_sw, board_tps_fusb, or board_tps_husb"
+        ),
+        _ => panic!(
+            "board profiles are mutually exclusive; enable only one of board_tps_sw, board_tps_fusb, or board_tps_husb"
+        ),
+    };
+    println!("cargo:rustc-env=USB_HUB_COMPILED_PROFILE={profile}");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BOARD_TPS_SW");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BOARD_TPS_FUSB");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BOARD_TPS_HUSB");
 }
 
 fn linker_be_nice() {

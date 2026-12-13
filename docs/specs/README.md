@@ -60,6 +60,7 @@
 | Device display name | active | implemented | `device-display-name/SPEC.md` | - | Hardware-owned UTF-8 label with stable device identity and cross-transport client fallback |
 | Worktree bootstrap | active | implemented | `worktree-bootstrap/SPEC.md` | - | Lefthook linked-worktree dependency recovery with required smoke coverage |
 | tps-husb dual-PD hardware | active | production netlist and Gerber snapshot archived; bring-up pending | `tps-husb-dual-pd-hardware/SPEC.md` | - | Independent variant; HUSB311BLA input, FUSB302B output, NMOS input paths |
+| USB-C input PD manual request | active | spec frozen; implementation not started | `hk3mv-usb-c-input-pd-request/SPEC.md` | - | Host-specified fixed/PPS input contract for `tps-husb` bring-up verification |
 
 ## Legacy Index
 
@@ -83,3 +84,4 @@
 | kk6gk | Web error states | 已完成 | `kk6gk-web-error-states/SPEC.md` | 2026-06-18 | Standalone page-level 404, missing saved-device error state, and spec-owned full-viewport browser evidence |
 | tfzd3 | PWA 启动壳与启动恢复 | 已完成 | `tfzd3-pwa-launch-recovery/SPEC.md` | 2026-07-22 | Installed-PWA startup shell, failure recovery shell, proactive prompt-preserving update discovery, GitHub Pages hashed-asset retention window, and `/flash` PWA workbench metadata caching plus in-session refresh |
 | m7q4v | tps-fusb 双 FUSB302B PD 与电源路径硬件 | 待实现 | `m7q4v-tps-fusb-dual-pd-hardware/SPEC.md` | 2026-08-29 | Next hardware variant; archived independent netlist baseline, with PCB, production data, and firmware still pending |
+| — | tps-fusb firmware 与硬件发现 | 部分完成（2/6） | `tps-fusb-firmware-hardware-discovery/SPEC.md` | 2026-08-29 | Shared admission, topology-only compatibility, safe mismatch mode, and multi-surface flash pre/postflight are implemented; FUSB Source HIL and release gates remain |

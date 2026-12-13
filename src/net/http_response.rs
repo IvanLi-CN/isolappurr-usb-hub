@@ -1,6 +1,7 @@
 use isolapurr_firmware_core::api_contract::{
     PORT_CAPABILITY_SCHEMA_V1, write_firmware_build_json, write_port_capabilities_json,
 };
+use isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json;
 
 fn write_info_json(
     body: &mut String,
@@ -25,7 +26,17 @@ fn write_info_json(
     }
     let _ = core::write!(
         body,
-        ",\"variant\":\"tps-sw\",\"firmware\":{{\"name\":\"{}\",\"version\":\"{}\",\"build\":",
+        ",\"variant\":\"{}\",\"hardware\":",
+        crate::board_profile::COMPILED_PROFILE_NAME,
+    );
+    let _ = write_hardware_descriptor_json(
+        body,
+        crate::board_profile::COMPILED_PROFILE,
+        crate::hardware_discovery(),
+    );
+    let _ = core::write!(
+        body,
+        ",\"firmware\":{{\"name\":\"{}\",\"version\":\"{}\",\"build\":",
         env!("CARGO_PKG_NAME"),
         release_version(),
     );

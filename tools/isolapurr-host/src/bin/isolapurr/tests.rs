@@ -91,6 +91,36 @@ mod power_output_tests {
     }
 
     #[test]
+    fn input_pd_body_renders_state_instead_of_a_bare_ok() {
+        let output = json!({
+            "manual": true,
+            "target": { "protocol": "pps", "voltage_mv": 9000, "current_ma": 0 },
+            "contract": { "protocol": "fixed", "voltage_mv": 12000 },
+            "keepaliveCount": 7,
+            "refreshFailures": 0,
+            "sourcePdos": [
+                { "kind": "fixed", "voltage_mv": 9000, "max_ma": 3000 },
+                { "kind": "pps", "min_mv": 3300, "max_mv": 21000, "max_ma": 5000 },
+            ],
+        });
+
+        let rendered = format_human_output(&output);
+        assert!(rendered.contains("mode:      manual"), "{rendered}");
+        assert!(
+            rendered.contains("target:    pps 9000 mV / highest"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("contract:  fixed 12000 mV"), "{rendered}");
+        assert!(rendered.contains("keepalive: 7"), "{rendered}");
+        assert!(rendered.contains("fixed 9000 mV / 3000 mA"), "{rendered}");
+        assert!(
+            rendered.contains("pps   3300-21000 mV / 5000 mA"),
+            "{rendered}"
+        );
+        assert_ne!(rendered.trim(), "ok");
+    }
+
+    #[test]
     fn maps_http_port_mutation_endpoints() {
         let (_, path, body) = map_http_endpoint(Method::POST, "/identify", None)
             .expect("identify endpoint should map");

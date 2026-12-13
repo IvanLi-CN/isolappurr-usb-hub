@@ -11,10 +11,10 @@ use embassy_net::{
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex, signal::Signal};
 use embassy_time::{Duration, Timer};
-use esp_hal::{efuse::Efuse, peripherals::WIFI, rng::Rng, time::Instant as HalInstant};
-use esp_radio::{
-    Controller as RadioController, init as radio_init,
-    wifi::{self, ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent},
+use esp_hal::{efuse::base_mac_address, peripherals::WIFI, rng::Rng, time::Instant as HalInstant};
+use esp_radio::wifi::{
+    AuthenticationMethodConfig, Config as WifiConfig, Interface as WifiInterface, Password, Ssid,
+    WifiController, sta::StationConfig,
 };
 use heapless::{String as HString, Vec};
 use isolapurr_firmware_core::device_name::DeviceDisplayName;
@@ -101,7 +101,6 @@ pub type WifiStateMutex = Mutex<CriticalSectionRawMutex, WifiState>;
 
 static WIFI_STATE_CELL: StaticCell<WifiStateMutex> = StaticCell::new();
 static DEVICE_NAMES_CELL: StaticCell<DeviceNames> = StaticCell::new();
-static RADIO_CONTROLLER: StaticCell<RadioController<'static>> = StaticCell::new();
 static NET_RESOURCES: StaticCell<StackResources<8>> = StaticCell::new();
 static API_STATE_CELL: StaticCell<ApiSharedMutex> = StaticCell::new();
 static WIFI_APPLY_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -591,7 +590,9 @@ pub fn init_http_api_state() -> &'static ApiSharedMutex {
 }
 
 pub fn init_device_names() -> &'static DeviceNames {
-    DEVICE_NAMES_CELL.init(derive_device_names(Efuse::read_base_mac_address()))
+    let mut base_mac = [0u8; 6];
+    base_mac.copy_from_slice(base_mac_address().as_bytes());
+    DEVICE_NAMES_CELL.init(derive_device_names(base_mac))
 }
 
 pub(crate) fn request_wifi_runtime_apply() {
@@ -607,32 +608,21 @@ pub fn spawn_wifi_mdns_http(
 ) -> Option<NetHandles> {
     let wifi_state = WIFI_STATE_CELL.init(Mutex::new(WifiState::new()));
 
-    // Init radio driver (requires esp-rtos scheduler already started).
-    let radio = match radio_init() {
+    // Create the controller (requires the esp-rtos scheduler to be running).
+    // The station interface is a separate handle that implements the
+    // embassy-net driver, so it moves into the stack.
+    let wifi_controller = match WifiController::new(wifi_peripheral, Default::default()) {
         Ok(ctrl) => ctrl,
         Err(err) => {
             warn!(
-                "Wi-Fi radio init failed; skipping Wi-Fi/mDNS/HTTP: {:?}",
+                "Wi-Fi driver init failed; skipping Wi-Fi/mDNS/HTTP: {:?}",
                 err
             );
             return None;
         }
     };
-    let radio_ctrl = RADIO_CONTROLLER.init(radio);
 
-    let (wifi_controller, wifi_interfaces) =
-        match wifi::new(radio_ctrl, wifi_peripheral, Default::default()) {
-            Ok(v) => v,
-            Err(err) => {
-                warn!(
-                    "Wi-Fi driver init failed; skipping Wi-Fi/mDNS/HTTP: {:?}",
-                    err
-                );
-                return None;
-            }
-        };
-
-    let wifi_device: WifiDevice<'static> = wifi_interfaces.sta;
+    let wifi_device = WifiInterface::station();
     let wifi_mac = wifi_device.mac_address();
     if credentials.is_none() {
         info!("Wi-Fi credentials not configured in EEPROM; network services idle until configured");
@@ -646,16 +636,17 @@ pub fn spawn_wifi_mdns_http(
     let resources = NET_RESOURCES.init(StackResources::<8>::new());
     let (stack, runner) = embassy_net::new(wifi_device, net_cfg, resources, seed);
 
-    spawner
-        .spawn(wifi_task(
+    spawner.spawn(
+        wifi_task(
             wifi_controller,
             stack,
             wifi_state,
             is_static,
             wifi_mac,
             credentials,
-        ))
-        .ok()?;
+        )
+        .unwrap(),
+    );
 
     crate::net::spawn_http_tasks(&spawner, stack, device_names, wifi_state, api_state)?;
 
@@ -665,9 +656,9 @@ pub fn spawn_wifi_mdns_http(
         instance_name: mdns::service_instance_name(device_names.hostname.as_str()),
         port: HTTP_PORT,
     };
-    spawner.spawn(mdns::mdns_task(stack, mdns_cfg)).ok()?;
+    spawner.spawn(mdns::mdns_task(stack, mdns_cfg).unwrap());
 
-    spawner.spawn(net_task(runner)).ok()?;
+    spawner.spawn(net_task(runner).unwrap());
 
     Some(NetHandles {
         device_names,
@@ -726,7 +717,7 @@ pub fn format_network_toast_lines(
 }
 
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, WifiDevice<'static>>) {
+async fn net_task(mut runner: embassy_net::Runner<'static, WifiInterface>) {
     runner.run().await;
 }
 
@@ -744,10 +735,10 @@ async fn wifi_task(
 
     'wifi: loop {
         let Some(credentials) = active_credentials else {
-            if matches!(controller.is_started(), Ok(true)) {
-                if let Err(err) = controller.stop_async().await {
-                    warn!("Wi-Fi stop_async while unconfigured failed: {:?}", err);
-                }
+            // The controller has no explicit stop in esp-radio 1.x; dropping
+            // the link is enough while no credentials are configured.
+            if let Err(err) = controller.disconnect_async().await {
+                debug!("Wi-Fi disconnect while unconfigured returned {:?}", err);
             }
             {
                 let mut guard = state.lock().await;
@@ -777,50 +768,28 @@ async fn wifi_task(
             guard.mac = Some(mac);
         }
 
-        if matches!(controller.is_started(), Ok(true)) {
-            if let Err(err) = controller.stop_async().await {
-                warn!("Wi-Fi stop_async before reconfigure failed: {:?}", err);
-                match select(
-                    Timer::after(Duration::from_secs(2)),
-                    WIFI_APPLY_SIGNAL.wait(),
-                )
-                .await
-                {
-                    Either::First(()) => {}
-                    Either::Second(()) => active_credentials = crate::wifi_credentials_cache(),
-                }
-                continue;
-            }
-        }
-
-        let client_config = ModeConfig::Client(
-            ClientConfig::default()
-                .with_ssid(ssid.clone())
-                .with_password(password.clone()),
-        );
-
-        if let Err(err) = controller.set_config(&client_config) {
-            warn!("Wi-Fi set_config error: {:?}", err);
+        let (Ok(ssid_value), Ok(password_value)) = (
+            Ssid::try_from(ssid.as_str()),
+            Password::try_from(password.as_str()),
+        ) else {
+            warn!("Wi-Fi credentials are not accepted by the driver; ignoring them");
             {
                 let mut guard = state.lock().await;
                 guard.state = WifiConnectionState::Error;
                 guard.last_error = Some(WifiErrorKind::ConnectFailed);
             }
-            match select(
-                Timer::after(Duration::from_secs(10)),
-                WIFI_APPLY_SIGNAL.wait(),
-            )
-            .await
-            {
-                Either::First(()) => {}
-                Either::Second(()) => active_credentials = crate::wifi_credentials_cache(),
-            }
+            WIFI_APPLY_SIGNAL.wait().await;
+            active_credentials = crate::wifi_credentials_cache();
             continue;
-        }
+        };
+        let station_config = WifiConfig::Station(
+            StationConfig::default()
+                .with_ssid(ssid_value)
+                .with_authentication(AuthenticationMethodConfig::Wpa2Personal(password_value)),
+        );
 
-        info!("Starting Wi-Fi STA");
-        if let Err(err) = controller.start_async().await {
-            warn!("Wi-Fi start_async error: {:?}", err);
+        if let Err(err) = controller.set_config(&station_config) {
+            warn!("Wi-Fi set_config error: {:?}", err);
             {
                 let mut guard = state.lock().await;
                 guard.state = WifiConnectionState::Error;
@@ -840,7 +809,7 @@ async fn wifi_task(
 
         info!("Connecting to Wi-Fi SSID=\"{}\"", ssid.as_str());
         match controller.connect_async().await {
-            Ok(()) => {
+            Ok(_) => {
                 info!("Wi-Fi connect_async returned Ok; waiting for IPv4 config");
 
                 let mut retries: u8 = 0;
@@ -906,12 +875,12 @@ async fn wifi_task(
                 }
 
                 match select(
-                    controller.wait_for_event(WifiEvent::StaDisconnected),
+                    controller.wait_for_disconnect_async(),
                     WIFI_APPLY_SIGNAL.wait(),
                 )
                 .await
                 {
-                    Either::First(()) => {
+                    Either::First(_) => {
                         warn!("Wi-Fi STA disconnected; will retry");
                         {
                             let mut guard = state.lock().await;
@@ -971,6 +940,7 @@ include!("net/http.rs");
 include!("net/http_port_data.inc");
 
 include!("net/names_config.rs");
+include!("net/input_pd_json.inc");
 
 #[cfg(test)]
 mod tests {

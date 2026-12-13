@@ -21,6 +21,10 @@ fn unwrap_device_success_result(value: Value) -> anyhow::Result<Value> {
 }
 
 fn format_human_output(output: &Value) -> String {
+    if output.get("contract").is_some() && output.get("target").is_some() {
+        return format_input_pd_output(output);
+    }
+
     if output.get("config").is_some() && output.get("diagnostics").is_some() {
         return format_power_show_output(output);
     }
@@ -82,6 +86,75 @@ fn format_human_output(output: &Value) -> String {
         "{}\n",
         serde_json::to_string_pretty(output).unwrap_or_else(|_| output.to_string())
     )
+}
+
+fn describe_input_pd_point(point: Option<&Value>) -> String {
+    let Some(point) = point else {
+        return "none".to_string();
+    };
+    let protocol = point
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let mut text = match point.get("voltage_mv").and_then(Value::as_u64) {
+        Some(voltage) => format!("{protocol} {voltage} mV"),
+        None => protocol.to_string(),
+    };
+    match point.get("current_ma").and_then(Value::as_u64) {
+        Some(0) => text.push_str(" / highest"),
+        Some(current) => text.push_str(&format!(" / {current} mA")),
+        None => {}
+    }
+    text
+}
+
+fn format_input_pd_output(output: &Value) -> String {
+    let manual = output
+        .get("manual")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let keepalive = output
+        .get("keepaliveCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let failures = output
+        .get("refreshFailures")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let mut lines = vec![
+        format!("mode:      {}", if manual { "manual" } else { "automatic" }),
+        format!(
+            "target:    {}",
+            describe_input_pd_point(output.get("target"))
+        ),
+        format!(
+            "contract:  {}",
+            describe_input_pd_point(output.get("contract"))
+        ),
+        format!("keepalive: {keepalive} (refresh failures: {failures})"),
+    ];
+
+    if let Some(pdos) = output.get("sourcePdos").and_then(Value::as_array)
+        && !pdos.is_empty()
+    {
+        lines.push("source PDOs:".to_string());
+        for pdo in pdos {
+            let kind = pdo.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+            let current = pdo.get("max_ma").and_then(Value::as_u64).unwrap_or(0);
+            let span = match pdo.get("voltage_mv").and_then(Value::as_u64) {
+                Some(voltage) => format!("{voltage} mV"),
+                None => {
+                    let min = pdo.get("min_mv").and_then(Value::as_u64).unwrap_or(0);
+                    let max = pdo.get("max_mv").and_then(Value::as_u64).unwrap_or(0);
+                    format!("{min}-{max} mV")
+                }
+            };
+            lines.push(format!("  {kind:5} {span} / {current} mA"));
+        }
+    }
+
+    format!("{}\n", lines.join("\n"))
 }
 
 fn format_discover_output(output: &Value) -> String {
