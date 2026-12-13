@@ -70,6 +70,9 @@ jobs:
           else
             target_sha="$(git rev-parse origin/main)"
           fi
+          # Normalize to a full commit SHA: actions/checkout treats a bare short
+          # SHA as a branch name and fails to fetch it.
+          target_sha="$(git rev-parse --verify "${target_sha}^{commit}")"
           if ! git merge-base --is-ancestor "$target_sha" origin/main; then
             echo "target_sha must be on main." >&2
             exit 1
@@ -635,7 +638,10 @@ jobs:
 
   upload-assets:
     name: upload release assets
-    if: needs.intent.outputs.shouldRelease == 'true'
+    if: >-
+      always() && needs.intent.outputs.shouldRelease == 'true' &&
+      needs.host-tools.result == 'success' && needs.firmware.result == 'success' &&
+      needs.web-dist.result == 'success' && needs.desktop.result == 'success'
     needs:
       - intent
       - host-tools
