@@ -1,7 +1,7 @@
 [workspace]
 members = [".", "crates/isolapurr-firmware-core"]
 default-members = ["."]
-exclude = ["desktop/src-tauri", "tools/isolapurr-host", "vendor/gc9307-async", "vendor/husb311"]
+exclude = ["desktop/src-tauri", "tools/isolapurr-host", "vendor/gc9307-async"]
 
 [package]
 edition = "2024"
@@ -108,4 +108,3 @@ opt-level = "s"
 overflow-checks = false
 [patch.crates-io]
 gc9307-async = { path = "vendor/gc9307-async" }
-husb311 = { path = "vendor/husb311" }

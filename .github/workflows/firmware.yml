@@ -38,8 +38,9 @@ jobs:
           fi
 
           git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
-          if git diff --name-only "origin/${{ github.base_ref }}"...HEAD -- \
-            .cargo crates/isolapurr-firmware-core src tools vendor build.rs Cargo.toml Cargo.lock | grep -q .; then
+          changed="$(git diff --name-only "origin/${{ github.base_ref }}"...HEAD -- \
+            .cargo crates/isolapurr-firmware-core src tools vendor build.rs Cargo.toml Cargo.lock)"
+          if [ -n "$changed" ]; then
             echo "run_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_build=false" >> "$GITHUB_OUTPUT"
@@ -93,14 +94,6 @@ jobs:
           set -euo pipefail
           host="$(rustc +stable -vV | sed -n 's/^host: //p')"
           cargo +stable test --manifest-path crates/isolapurr-firmware-core/Cargo.toml --target "$host"
-
-      - name: Test vendored HUSB311 driver (host, sync and async)
-        if: steps.gate.outputs.run_build == 'true'
-        run: |
-          set -euo pipefail
-          host="$(rustc +stable -vV | sed -n 's/^host: //p')"
-          cargo +stable test --manifest-path vendor/husb311/Cargo.toml --target "$host"
-          cargo +stable test --manifest-path vendor/husb311/Cargo.toml --target "$host" --features async
 
       - name: Install host deps
         if: steps.gate.outputs.run_build == 'true'
