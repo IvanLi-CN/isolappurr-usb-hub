@@ -1,0 +1,48 @@
+name: perm check
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - th/perm-diagnostic
+permissions:
+  contents: read
+jobs:
+  job-level-write:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Probe create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: perm-probe-job-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          echo "event=${GITHUB_EVENT_NAME}"
+          out=$(curl -sS -o /tmp/b -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases" \
+            -d "{\"tag_name\":\"${TAG}\",\"target_commitish\":\"${GITHUB_SHA}\",\"name\":\"${TAG}\",\"draft\":true,\"prerelease\":true,\"body\":\"probe\"}")
+          echo "job-level post=$out"
+          head -c 200 /tmp/b; echo
+          id=$(python3 -c 'import json;print(json.load(open("/tmp/b")).get("id",""))' 2>/dev/null)
+          if [ -n "$id" ]; then
+            curl -sS -o /dev/null -w 'delete=%{http_code}\n' -X DELETE -H "Authorization: token ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${id}"
+          fi
+  workflow-level-read:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Probe create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: perm-probe-read-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          out=$(curl -sS -o /tmp/b -w '%{http_code}' -X POST \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases" \
+            -d "{\"tag_name\":\"${TAG}\",\"target_commitish\":\"${GITHUB_SHA}\",\"name\":\"${TAG}\",\"draft\":true,\"prerelease\":true,\"body\":\"probe\"}")
+          echo "inherited-read post=$out"
+          head -c 160 /tmp/b; echo
