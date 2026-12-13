@@ -98,7 +98,11 @@ class ReleasePagesContractTest(unittest.TestCase):
     def test_release_workflow_uses_scripted_release_shell_validation(self) -> None:
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
 
-        self.assertEqual(workflow.count("python3 - <<'PY'"), 4)
+        self.assertIn(
+            "python3 .github/scripts/manual_release.py resolve",
+            workflow,
+            msg="the release target must be resolved by the version policy script",
+        )
         self.assertEqual(
             workflow.count("python3 .github/scripts/release_workflow.py validate-release-shell"),
             1,
@@ -114,11 +118,11 @@ class ReleasePagesContractTest(unittest.TestCase):
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
 
         self.assertIn(
-            "if: always() && needs.intent.outputs.shouldRelease == 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')",
+            "if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')",
             workflow,
         )
         self.assertIn(
-            "if: always() && needs.intent.outputs.shouldRelease == 'true' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')",
+            "if: always() && needs.intent.result == 'success' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')",
             workflow,
         )
 

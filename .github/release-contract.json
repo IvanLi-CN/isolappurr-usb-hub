@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "manual-release-contract",
+  "workflow": {
+    "name": "Release",
+    "dispatch_input": "target",
+    "accepted_symbolic_targets": ["patch", "minor", "major"],
+    "explicit_version": {
+      "allows_v_prefix": true,
+      "allows_prerelease": true,
+      "rejects_build_metadata": true
+    },
+    "source": "github.sha",
+    "base_branch": "main",
+    "automatic_release_trigger": false,
+    "version_source": "trusted-final-baseline-and-target",
+    "baseline": "latest published, non-draft, non-prerelease GitHub Release with a final tag",
+    "concurrency": "release-main with cancel-in-progress false"
+  },
+  "channels": {
+    "final": {
+      "tag": "v<version>",
+      "release": "stable GitHub Release, becomes latest",
+      "deploys_public_site": true
+    },
+    "prerelease": {
+      "tag": "v<version>-<pre>",
+      "release": "GitHub prerelease, does not become latest",
+      "deploys_public_site": false
+    }
+  },
+  "artifacts": {
+    "firmware": [
+      "isolapurr-usb-hub.elf",
+      "isolapurr-usb-hub.app.bin",
+      "isolapurr-usb-hub.full.bin",
+      "isolapurr-usb-hub-tps-fusb.elf",
+      "isolapurr-usb-hub-tps-fusb.app.bin",
+      "isolapurr-usb-hub-tps-fusb.full.bin"
+    ],
+    "firmware_catalog": [
+      "isolapurr-firmware-catalog.json",
+      "isolapurr-firmware-catalog-tps-fusb.json"
+    ],
+    "probe": ["board-topology-probe.elf"],
+    "host_tools": [
+      "isolapurr-host-tools-linux-x86_64.tar.gz",
+      "isolapurr-host-tools-macos-aarch64.tar.gz",
+      "isolapurr-host-tools-windows-x86_64.tar.gz"
+    ],
+    "installers": [
+      "install-isolapurr-host.sh",
+      "install-isolapurr-host.ps1"
+    ],
+    "desktop": [
+      "isolapurr-desktop-macos-aarch64.tar.gz",
+      "isolapurr-desktop-portable-x86_64.tar.gz",
+      "isolapurr-desktop-portable-x86_64.zip",
+      "isolapurr-desktop_<version>_amd64.deb",
+      "isolapurr-desktop_<version>_x64_en-US.msi"
+    ],
+    "web": ["isolapurr-web-dist-<version>.tar.gz"],
+    "provenance": ["asset-manifest.json", "SHA256SUMS", "release-intent.json"]
+  }
+}

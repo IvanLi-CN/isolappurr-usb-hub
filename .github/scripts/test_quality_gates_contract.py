@@ -7,7 +7,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 QUALITY_GATES = ROOT / ".github" / "quality-gates.json"
 
 EXPECTED_REQUIRED_CHECKS = [
-    "Label Gate",
     "CI / Web (quality gates)",
     "CI / Rust fmt",
     "Firmware (ESP32-S3) / build",
@@ -24,7 +23,6 @@ EXPECTED_REQUIRED_CHECKS = [
 ]
 
 EXPECTED_PR_WORKFLOWS = {
-    "Label Gate": ROOT / ".github" / "workflows" / "label-gate.yml",
     "CI": ROOT / ".github" / "workflows" / "ci.yml",
     "Firmware (ESP32-S3)": ROOT / ".github" / "workflows" / "firmware.yml",
     "Host tools": ROOT / ".github" / "workflows" / "host-tools.yml",
@@ -60,7 +58,6 @@ class QualityGatesContractTest(unittest.TestCase):
             len(set(declaration["required_checks"])),
             msg="required_checks must not contain duplicates",
         )
-        self.assertIn("releaseIntent", declaration)
 
     def test_expected_pr_workflows_flatten_to_required_checks(self) -> None:
         declaration = json.loads(QUALITY_GATES.read_text(encoding="utf-8"))

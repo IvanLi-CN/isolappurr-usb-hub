@@ -29,3 +29,7 @@
 
 - `./SPEC.md`
 - `./IMPLEMENTATION.md`
+
+## Superseded
+
+- 2026-12-13: 本主题的发布选择被 `docs/adr/0005-manual-release-intent.md` 与 `.github/release-contract.json` 取代。发布改为 `workflow_dispatch` 的单一 `target` 输入，由 trusted final baseline 解析版本；PR labels 不再决定版本，`Label Gate` 及其 required-check 引用一并移除。本主题仅保留为历史记录。

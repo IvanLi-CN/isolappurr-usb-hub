@@ -1,20 +1,12 @@
 name: Release
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
-      target_sha:
-        description: "Specific main-branch merge commit SHA to release."
-        required: false
+      target:
+        description: "Release target: patch, minor, major, or an explicit version such as 0.13.0 or 0.13.0-dev.1."
+        required: true
         type: string
-      next_pending:
-        description: "Resolve the latest main commit when target_sha is omitted."
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -29,95 +21,51 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
     outputs:
-      shouldRelease: ${{ steps.intent.outputs.shouldRelease }}
-      releaseType: ${{ steps.intent.outputs.type }}
-      channel: ${{ steps.intent.outputs.channel }}
-      components: ${{ steps.intent.outputs.components }}
+      channel: ${{ steps.version.outputs.channel }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       isPrerelease: ${{ steps.version.outputs.isPrerelease }}
-      targetSha: ${{ steps.target.outputs.target_sha }}
-      prNumber: ${{ steps.pr.outputs.pr_number }}
+      targetSha: ${{ steps.source.outputs.source_sha }}
     steps:
       - name: Checkout release policy
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
           persist-credentials: false
           sparse-checkout: |
-            .github/quality-gates.json
-            .github/scripts/release_intent.py
+            .github/release-contract.json
+            .github/scripts/manual_release.py
           sparse-checkout-cone-mode: false
 
-      - name: Resolve target SHA
-        id: target
+      - name: Resolve source commit
+        id: source
         env:
-          INPUT_TARGET_SHA: ${{ inputs.target_sha }}
-          INPUT_NEXT_PENDING: ${{ inputs.next_pending }}
+          INPUT_TARGET: ${{ inputs.target }}
+          DISPATCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=100 origin main
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            target_sha="${GITHUB_SHA}"
-          elif [ -n "${INPUT_TARGET_SHA}" ]; then
-            target_sha="${INPUT_TARGET_SHA}"
-          elif [ "${INPUT_NEXT_PENDING}" != "true" ]; then
-            echo "workflow_dispatch requires target_sha unless next_pending is true." >&2
-            exit 1
-          else
-            target_sha="$(git rev-parse origin/main)"
-          fi
-          # Normalize to a full commit SHA: actions/checkout treats a bare short
-          # SHA as a branch name and fails to fetch it.
-          target_sha="$(git rev-parse --verify "${target_sha}^{commit}")"
-          if ! git merge-base --is-ancestor "$target_sha" origin/main; then
-            echo "target_sha must be on main." >&2
+          if [ -z "${INPUT_TARGET}" ]; then
+            echo "target is required." >&2
             exit 1
           fi
-          printf 'target_sha=%s\n' "$target_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Load associated pull request
-        id: pr
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ steps.target.outputs.target_sha }}
-        run: |
-          set -euo pipefail
-          gh api \
-            -H "Accept: application/vnd.github+json" \
-            "/repos/${GITHUB_REPOSITORY}/commits/${TARGET_SHA}/pulls" > prs.json
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          prs = json.load(open("prs.json", encoding="utf-8"))
-          if not prs:
-              print("No associated pull request found for target SHA.", file=sys.stderr)
-              raise SystemExit(1)
-
-          pr = prs[0]
-          labels = [label["name"] for label in pr.get("labels", [])]
-          with open("labels.json", "w", encoding="utf-8") as fh:
-              json.dump(labels, fh)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"pr_number={pr['number']}\n")
-          PY
-
-      - name: Validate release intent labels
-        id: intent
-        run: |
-          python3 .github/scripts/release_intent.py validate \
-            --labels-json-file labels.json \
-            --policy .github/quality-gates.json \
-            --out release-intent.json \
-            --github-output "$GITHUB_OUTPUT"
+          # The release source is the main tip at dispatch time. Dispatching
+          # from any other ref would pin a commit that cannot own a new tag.
+          if [ "${DISPATCH_REF}" != "refs/heads/main" ]; then
+            echo "release must be dispatched from main, got ${DISPATCH_REF}." >&2
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin main
+          # The release source is the commit this dispatch ran on. It is fixed
+          # for the whole release, so a later main advance cannot move it.
+          source_sha="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          if ! git merge-base --is-ancestor "$source_sha" origin/main; then
+            echo "The dispatch commit must be on main." >&2
+            exit 1
+          fi
+          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
 
       - name: List existing releases
-        if: steps.intent.outputs.shouldRelease == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -125,29 +73,17 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "/repos/${GITHUB_REPOSITORY}/releases?per_page=200" > releases.json
 
-      - name: Resolve release version
+      - name: Resolve canonical version
         id: version
-        if: steps.intent.outputs.shouldRelease == 'true'
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
         run: |
-          python3 .github/scripts/release_intent.py resolve-version \
-            --release-type "${{ steps.intent.outputs.type }}" \
-            --channel "${{ steps.intent.outputs.channel }}" \
+          python3 .github/scripts/manual_release.py resolve \
+            --target "$INPUT_TARGET" \
             --releases-json-file releases.json \
-            --target-sha "${{ steps.target.outputs.target_sha }}" \
-            --out release-version.json \
+            --source-sha "${{ steps.source.outputs.source_sha }}" \
+            --out release-intent.json \
             --github-output "$GITHUB_OUTPUT"
-          python3 - <<'PY'
-          import json
-
-          intent = json.load(open("release-intent.json", encoding="utf-8"))
-          version = json.load(open("release-version.json", encoding="utf-8"))
-          intent.update(version)
-          intent["targetSha"] = "${{ steps.target.outputs.target_sha }}"
-          intent["pullRequest"] = ${{ steps.pr.outputs.pr_number }}
-          with open("release-intent.json", "w", encoding="utf-8") as fh:
-              json.dump(intent, fh, indent=2)
-              fh.write("\n")
-          PY
 
       - name: Upload release intent
         uses: actions/upload-artifact@v4
@@ -158,7 +94,7 @@ jobs:
 
   stable-draft:
     name: prepare stable draft release
-    if: needs.intent.outputs.shouldRelease == 'true' && needs.intent.outputs.channel == 'stable'
+    if: needs.intent.result == 'success' && needs.intent.outputs.channel == 'stable'
     needs: intent
     runs-on: ubuntu-24.04
     permissions:
@@ -212,7 +148,7 @@ jobs:
 
   host-tools:
     name: host tools (${{ matrix.slug }})
-    if: always() && needs.intent.outputs.shouldRelease == 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -309,7 +245,7 @@ jobs:
 
   firmware:
     name: firmware release build
-    if: always() && needs.intent.outputs.shouldRelease == 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -378,7 +314,7 @@ jobs:
 
   web-dist:
     name: web release dist
-    if: always() && needs.intent.outputs.shouldRelease == 'true' && needs.firmware.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.firmware.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -483,7 +419,7 @@ jobs:
 
   desktop:
     name: desktop (${{ matrix.slug }})
-    if: always() && needs.intent.outputs.shouldRelease == 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
+    if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')
     needs:
       - intent
       - stable-draft
@@ -639,7 +575,7 @@ jobs:
   upload-assets:
     name: upload release assets
     if: >-
-      always() && needs.intent.outputs.shouldRelease == 'true' &&
+      always() && needs.intent.result == 'success' &&
       needs.host-tools.result == 'success' && needs.firmware.result == 'success' &&
       needs.web-dist.result == 'success' && needs.desktop.result == 'success'
     needs:
@@ -797,7 +733,7 @@ jobs:
 
   stable-pages:
     name: deploy stable public site
-    if: needs.intent.outputs.shouldRelease == 'true' && needs.intent.outputs.channel == 'stable'
+    if: needs.intent.result == 'success' && needs.intent.outputs.channel == 'stable'
     needs:
       - intent
       - web-dist
@@ -820,7 +756,7 @@ jobs:
 
   publish:
     name: publish GitHub release
-    if: always() && needs.intent.outputs.shouldRelease == 'true' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')
+    if: always() && needs.intent.result == 'success' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')
     needs:
       - intent
       - upload-assets

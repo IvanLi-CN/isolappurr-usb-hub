@@ -5,7 +5,9 @@
     "baseline_policy": "explicit-waiver-required",
     "require_signed_commits": true,
     "branch_protection": {
-      "protected_branches": ["main"],
+      "protected_branches": [
+        "main"
+      ],
       "require_pull_request": true,
       "disallow_direct_pushes": true,
       "disallow_branch_deletions": true,
@@ -16,7 +18,6 @@
       "required_status_checks": {
         "strict": true,
         "integrations": {
-          "Label Gate": 15368,
           "CI / Web (quality gates)": 15368,
           "CI / Rust fmt": 15368,
           "Firmware (ESP32-S3) / build": 15368,
@@ -34,19 +35,7 @@
       }
     }
   },
-  "releaseIntent": {
-    "typeLabels": ["type:major", "type:minor", "type:patch", "type:none"],
-    "channelLabels": ["channel:stable", "channel:dev"],
-    "componentLabels": [
-      "component:host-tools",
-      "component:firmware",
-      "component:desktop",
-      "component:web"
-    ],
-    "unknownReleaseLabelPrefixes": ["type:", "channel:", "component:"]
-  },
   "required_checks": [
-    "Label Gate",
     "CI / Web (quality gates)",
     "CI / Rust fmt",
     "Firmware (ESP32-S3) / build",
@@ -65,16 +54,17 @@
   "waivers": [],
   "expected_pr_workflows": [
     {
-      "workflow": "Label Gate",
-      "jobs": ["Label Gate"]
-    },
-    {
       "workflow": "CI",
-      "jobs": ["CI / Web (quality gates)", "CI / Rust fmt"]
+      "jobs": [
+        "CI / Web (quality gates)",
+        "CI / Rust fmt"
+      ]
     },
     {
       "workflow": "Firmware (ESP32-S3)",
-      "jobs": ["Firmware (ESP32-S3) / build"]
+      "jobs": [
+        "Firmware (ESP32-S3) / build"
+      ]
     },
     {
       "workflow": "Host tools",
@@ -95,7 +85,9 @@
     },
     {
       "workflow": "Pages",
-      "jobs": ["Pages / PR build"]
+      "jobs": [
+        "Pages / PR build"
+      ]
     },
     {
       "workflow": "Repo Contracts",
@@ -108,11 +100,16 @@
   "expected_main_workflows": [
     {
       "workflow": "CI",
-      "jobs": ["CI / Web (quality gates)", "CI / Rust fmt"]
+      "jobs": [
+        "CI / Web (quality gates)",
+        "CI / Rust fmt"
+      ]
     },
     {
       "workflow": "Firmware (ESP32-S3)",
-      "jobs": ["Firmware (ESP32-S3) / build"]
+      "jobs": [
+        "Firmware (ESP32-S3) / build"
+      ]
     },
     {
       "workflow": "Host tools",
