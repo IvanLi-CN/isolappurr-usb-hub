@@ -124,7 +124,36 @@ def occupied_versions(releases: list[dict[str, Any]]) -> dict[str, str]:
     return occupied
 
 
-def resolve(target: str, releases: list[dict[str, Any]]) -> dict[str, Any]:
+def load_tag_shas(path: str | None) -> dict[str, str]:
+    """Map `refs/tags/<tag>` to the commit it points at."""
+    if path is None:
+        return {}
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("tags JSON must be a list")
+    shas: dict[str, str] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        ref = entry.get("ref")
+        obj = entry.get("object") or {}
+        if not isinstance(ref, str) or not ref.startswith("refs/tags/"):
+            continue
+        if obj.get("type") != "commit":
+            continue
+        sha = obj.get("sha")
+        if isinstance(sha, str):
+            shas[ref[len("refs/tags/"):]] = sha
+    return shas
+
+
+def resolve(
+    target: str,
+    releases: list[dict[str, Any]],
+    *,
+    source_sha: str | None = None,
+    tag_shas: dict[str, str] | None = None,
+) -> dict[str, Any]:
     cleaned = target.strip()
     if not cleaned:
         raise ValueError("target is required")
@@ -148,13 +177,23 @@ def resolve(target: str, releases: list[dict[str, Any]]) -> dict[str, Any]:
             )
 
     tag = version.tag()
+    released = False
     if tag in occupied:
-        raise ValueError(
-            f"version {tag} is already occupied by a {occupied[tag]} release; "
-            "retry reuses that identity, it does not allocate a successor"
-        )
+        state = occupied[tag]
+        tag_sha = (tag_shas or {}).get(tag)
+        if state == "published" and source_sha and tag_sha == source_sha:
+            # Same identity: the tag already points at this source, so the
+            # retry is idempotent rather than a new release.
+            released = True
+        else:
+            raise ValueError(
+                f"version {tag} is already occupied by a {state} release; "
+                "retry reuses that identity, it does not allocate a successor"
+            )
 
-    if baseline is not None:
+    # An idempotent retry targets a version that already became the baseline,
+    # so the monotonicity rule only applies to a new identity.
+    if not released and baseline is not None:
         if version.sort_key() <= baseline.sort_key():
             raise ValueError(
                 f"target {tag} must be greater than the trusted final baseline "
@@ -168,6 +207,7 @@ def resolve(target: str, releases: list[dict[str, Any]]) -> dict[str, Any]:
         "isPrerelease": version.pre is not None,
         "channel": "dev" if version.pre is not None else "stable",
         "baseline": baseline.tag() if baseline is not None else None,
+        "released": released,
     }
 
 
@@ -187,6 +227,7 @@ def main(argv: list[str]) -> int:
     resolve_parser = sub.add_parser("resolve", help="resolve a release target")
     resolve_parser.add_argument("--target", required=True)
     resolve_parser.add_argument("--releases-json-file", required=True)
+    resolve_parser.add_argument("--tags-json-file")
     resolve_parser.add_argument("--source-sha", required=True)
     resolve_parser.add_argument("--out", required=True)
     resolve_parser.add_argument("--github-output", required=True)
@@ -195,7 +236,12 @@ def main(argv: list[str]) -> int:
 
     if args.command == "resolve":
         try:
-            result = resolve(args.target, load_releases(args.releases_json_file))
+            result = resolve(
+                args.target,
+                load_releases(args.releases_json_file),
+                source_sha=args.source_sha,
+                tag_shas=load_tag_shas(args.tags_json_file),
+            )
         except ValueError as error:
             print(f"release target rejected: {error}", file=sys.stderr)
             return 1

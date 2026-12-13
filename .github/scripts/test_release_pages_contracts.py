@@ -118,11 +118,11 @@ class ReleasePagesContractTest(unittest.TestCase):
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
 
         self.assertIn(
-            "if: always() && needs.intent.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')",
+            "if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && (needs.intent.outputs.channel != 'stable' || needs.stable-draft.result == 'success')",
             workflow,
         )
         self.assertIn(
-            "if: always() && needs.intent.result == 'success' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')",
+            "if: always() && needs.intent.result == 'success' && needs.intent.outputs.released != 'true' && needs.upload-assets.result == 'success' && (needs.intent.outputs.channel != 'stable' || needs.stable-pages.result == 'success')",
             workflow,
         )
 
