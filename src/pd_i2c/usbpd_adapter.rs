@@ -1,7 +1,9 @@
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use defmt::info;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::Timer;
 use esp_hal::gpio::Output;
 use fusb302::{CcPin, Fusb302, PdPacket, SopType};
 use isolapurr_firmware_core::tps_fusb_power::{InputEvent, InputPowerSelector};
@@ -79,9 +81,6 @@ const INPUT_VOLTAGE_MEASURABLE: bool = true;
 /// path, which is what a first bring-up needs.
 const USB_INPUT_PATH_ENABLED: bool = false;
 
-/// Whether a PPS APDO may be requested instead of a fixed 9 V PDO.
-const PPS_REQUEST_ENABLED: bool = true;
-
 #[cfg(feature = "board_tps_husb")]
 const INPUT_SELECT_OWNED_BY_HUS: bool = true;
 #[cfg(not(feature = "board_tps_husb"))]
@@ -112,6 +111,13 @@ static PD_REQUEST_COUNT: AtomicU32 = AtomicU32::new(0);
 static PD_KEEPALIVE: AtomicU32 = AtomicU32::new(0);
 static PD_GET_EVENT: AtomicU32 = AtomicU32::new(0);
 
+/// Host-requested renegotiation, consumed by `get_event`.
+///
+/// `get_event` waits on this instead of polling with `Event::None`: every
+/// `None` re-enters the engine's `Ready` state and restarts its own
+/// `SinkPPSPeriodic` timer, which is the keep-alive PPS needs.
+static PD_RENEGOTIATE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
 /// Host-specified input target, packed into one atomic so the PD task and the
 /// JSONL handlers can exchange it without a lock.
 ///
@@ -122,9 +128,6 @@ static PD_GET_EVENT: AtomicU32 = AtomicU32::new(0);
 static PD_TARGET: AtomicU32 = AtomicU32::new(0);
 /// Number of refresh attempts the source rejected while a manual target was set.
 static PD_REFRESH_FAILURES: AtomicU32 = AtomicU32::new(0);
-/// Set by `input.pd_reset`; the policy engine consumes it by re-running
-/// capability selection without changing the stored target.
-static PD_RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// The contract the engine last asked the source for, packed the same way as
 /// `PD_TARGET` minus the manual flag. Zero means nothing was requested yet.
 /// This is the only truthful voltage report on a board with no input sensing:
@@ -316,11 +319,7 @@ pub fn bump_pd_refresh_failures() {
 /// Ask the policy engine to re-run capability selection for the current
 /// target without changing it.
 pub fn request_input_pd_renegotiation() {
-    PD_RESET_REQUESTED.store(true, Ordering::Release);
-}
-
-fn take_renegotiation_request() -> bool {
-    PD_RESET_REQUESTED.swap(false, Ordering::AcqRel)
+    PD_RENEGOTIATE.signal(());
 }
 
 /// One decoded source capability, as reported by `input.pd_get`.
@@ -554,15 +553,6 @@ pub struct FixedNineVoltSinkDpm<'d> {
     vin_sel: Output<'d>,
     selector: InputPowerSelector,
     requested: NineVoltKind,
-    /// PPS keep-alive needs a *different* voltage on each periodic Request, so
-    /// the source re-drives its output. Without the nudge the source treats the
-    /// repeat as a no-op and hard-resets the contract.
-    pps_trim_mv: u16,
-    /// Source the current PPS contract was built on; the keep-alive re-requests
-    /// against the same object position.
-    last_pps_source: Option<usbpd::protocol_layer::message::data::request::Pps>,
-    /// When the last keep-alive Request was issued.
-    pps_refresh_at: Option<Instant>,
 }
 
 impl<'d> FixedNineVoltSinkDpm<'d> {
@@ -572,9 +562,6 @@ impl<'d> FixedNineVoltSinkDpm<'d> {
             vin_sel,
             selector: InputPowerSelector::new(),
             requested: NineVoltKind::None,
-            pps_trim_mv: 0,
-            last_pps_source: None,
-            pps_refresh_at: None,
         }
     }
 
@@ -686,15 +673,6 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
             };
             match chosen {
                 Ok(source) => {
-                    match &source {
-                        PowerSource::Pps(p) => {
-                            self.last_pps_source = Some(*p);
-                        }
-                        _ => {
-                            self.last_pps_source = None;
-                        }
-                    }
-                    self.pps_refresh_at = Some(Instant::now());
                     self.requested = NineVoltKind::Fixed;
                     set_sink_status(SinkStatus::Requesting9V1A);
                     // Record what was actually asked for. On a board with no
@@ -740,25 +718,14 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
             }
             _ => false,
         });
-        if pps_covers_nine_volts && PPS_REQUEST_ENABLED {
-            // Two 20 mV steps below the nominal point, alternating, keep the
-            // periodic Request a real voltage change while staying within the
-            // converter tolerance of 9 V.
-            self.pps_trim_mv = if self.pps_trim_mv == 0 { 20 } else { 0 };
-            let trimmed = usbpd::units::ElectricPotential::new::<millivolt>(
-                9_000 - u32::from(self.pps_trim_mv),
-            );
+        if pps_covers_nine_volts {
+            let nine_volts_pps = usbpd::units::ElectricPotential::new::<millivolt>(9_000);
             if let Ok(pps) = PowerSource::new_pps(
                 CurrentRequest::Specific(one_amp),
-                trimmed,
+                nine_volts_pps,
                 source_capabilities,
             ) {
                 self.requested = NineVoltKind::Pps;
-                self.last_pps_source = match &pps {
-                    PowerSource::Pps(p) => Some(*p),
-                    _ => None,
-                };
-                self.pps_refresh_at = Some(Instant::now());
                 set_sink_status(SinkStatus::Requesting9VPps1A);
                 set_input_pd_contract(Some(InputPdTarget {
                     protocol: InputPdProtocol::Pps,
@@ -818,14 +785,12 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
         }
     }
 
-    /// Drive the PPS keep-alive ourselves.
+    /// Wake the policy engine only when the host asks to renegotiate.
     ///
-    /// The engine's own `SinkPPSPeriodic` timer never fired on this part, and a
-    /// PPS contract that is not refreshed within 10 s may be withdrawn by the
-    /// source. Polling at 50 ms and returning `RequestPower` every 4 s asks the
-    /// engine to re-run `SelectCapability`, which sends a fresh Request with a
-    /// 20 mV step. Returning `None` otherwise keeps the wait interruptible so
-    /// the engine's receive path still gets serviced.
+    /// Returning `Event::None` here would re-enter `Ready` on every poll and
+    /// restart the engine's own `SinkPPSPeriodic` timer, which is the PPS
+    /// keep-alive this firmware relies on. Staying pending keeps that timer
+    /// running, and the receive path has its own select arm.
     async fn get_event(
         &mut self,
         _caps: &SourceCapabilities,
@@ -833,65 +798,12 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
         use usbpd::sink::device_policy_manager::Event;
         PD_GET_EVENT.fetch_add(1, Ordering::Relaxed);
 
-        // A host-requested renegotiation asks the source to re-advertise its
-        // capabilities, which drives the engine through EvaluateCapabilities
-        // and therefore through `request()` again. Reusing the stored
-        // PowerSource instead would replay the old contract and never pick up
-        // the new target. This applies in automatic mode too, which is what
-        // `pd_clear` relies on to return to the default policy.
-        if take_renegotiation_request() {
-            self.pps_refresh_at = None;
-            self.last_pps_source = None;
-            return Event::RequestSprSourceCapabilities;
-        }
-
-        // A manual PPS target needs the same keep-alive the built-in PPS policy
-        // needs: the source withdraws a PPS contract that is not refreshed.
-        if let Some(target) = input_pd_target() {
-            if target.protocol != InputPdProtocol::Pps {
-                Timer::after_millis(50).await;
-                return Event::None;
-            }
-            let now = Instant::now();
-            if let Some(last) = self.pps_refresh_at {
-                if now.duration_since(last) < Duration::from_secs(4) {
-                    Timer::after_millis(50).await;
-                    return Event::None;
-                }
-            }
-            self.pps_refresh_at = Some(now);
-            return match self.last_pps_source {
-                Some(pps) => {
-                    PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
-                    Event::RequestPower(PowerSource::Pps(pps))
-                }
-                None => Event::None,
-            };
-        }
-
-        if !PPS_REQUEST_ENABLED || self.requested != NineVoltKind::Pps {
-            Timer::after_millis(50).await;
-            return Event::None;
-        }
-
-        let now = Instant::now();
-        if let Some(last) = self.pps_refresh_at {
-            if now.duration_since(last) < Duration::from_secs(4) {
-                Timer::after_millis(50).await;
-                return Event::None;
-            }
-        }
-        self.pps_refresh_at = Some(now);
-        // The stored contract already carries the object position and source
-        // identifier; re-request the same point so the source treats this as a
-        // keep-alive on the existing PPS contract.
-        match self.last_pps_source {
-            Some(pps) => {
-                PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
-                Event::RequestPower(PowerSource::Pps(pps))
-            }
-            None => Event::None,
-        }
+        // Asking the source to re-advertise drives the engine through
+        // EvaluateCapabilities and therefore through `request()` again.
+        // Replaying the stored PowerSource would keep the old contract and
+        // never pick up a new target; `pd_clear` relies on this too.
+        PD_RENEGOTIATE.wait().await;
+        Event::RequestSprSourceCapabilities
     }
 
     async fn hard_reset(&mut self) {
@@ -1014,7 +926,12 @@ where
         self.phy
             .transmit(&packet)
             .await
-            .map_err(|_| DriverTxError::Discarded)
+            .map_err(|_| DriverTxError::Discarded)?;
+        // See the HUSB311 driver: count Request messages, not DPM intent.
+        if header & 0x1f == 2 && (header >> 12) & 0x7 > 0 {
+            PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     async fn transmit_hard_reset(&mut self) -> Result<(), DriverTxError> {
@@ -1113,6 +1030,16 @@ where
                     if 2 + payload.len() > buffer.len() {
                         return Err(DriverRxError::Discarded);
                     }
+                    // A Reject while a manual target is active means the source
+                    // refused that point. The engine retries the same contract
+                    // rather than silently switching voltage, so record it for
+                    // `refreshFailures` instead of changing policy here.
+                    if header[0] & 0x1f == 4
+                        && (header[1] >> 4) & 0x7 == 0
+                        && input_pd_target().is_some()
+                    {
+                        bump_pd_refresh_failures();
+                    }
                     buffer[..2].copy_from_slice(&header);
                     buffer[2..2 + payload.len()].copy_from_slice(payload);
                     info!("tps-husb U10 PD packet header={=u16:04x}", packet.header());
@@ -1147,7 +1074,14 @@ where
         self.phy
             .transmit(&packet)
             .await
-            .map_err(|_| DriverTxError::Discarded)
+            .map_err(|_| DriverTxError::Discarded)?;
+        // A Request is data message type 2 with one data object. Counting here
+        // covers the initial request and every policy-engine keep-alive, which
+        // is what `keepaliveCount` reports.
+        if header & 0x1f == 2 && (header >> 12) & 0x7 > 0 {
+            PD_KEEPALIVE.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     async fn transmit_hard_reset(&mut self) -> Result<(), DriverTxError> {

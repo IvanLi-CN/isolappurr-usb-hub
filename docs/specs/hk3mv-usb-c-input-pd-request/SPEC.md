@@ -21,7 +21,7 @@
 - 主机可指定输入 PD 合同：`fixed` 或 `pps`，附带电压与可选电流。
 - 设备按指定参数在源声明的 PDO 中匹配并请求；匹配不到时明确失败。
 - 手动模式保持到显式清除或设备断电。
-- 手动 PPS 合同继续按周期刷新（keep-alive），使用用户指定的电压。
+- 手动 PPS 合同继续按周期刷新（keep-alive），使用用户指定的电压；周期由策略引擎自带的 `SinkPPSPeriodic`（5 秒）驱动。
 - 默认策略（PPS 9V → fixed 9V）在未进入手动模式时保持不变。
 
 ### Non-goals
@@ -55,7 +55,7 @@
 - **目标档位**：主机要求设备去请求的档位，是一个请求意图，不代表源已接受。
 - **手动模式**：设备按目标档位而非默认策略工作的状态。
 - **自动模式**：设备按默认策略工作的状态；手动模式清除后回到此状态。
-- **降级**：手动档位在刷新时被源拒绝，设备临时改用该协议下最接近的合法档位。
+- **降级**：手动档位在重新评估能力时已不再被源支持，设备临时改用该协议下最接近的合法档位并计入 `refreshFailures`。keep-alive 被源 `Reject` 时设备重试同一档位，不静默改电压。
 
 ## 需求（Requirements）
 
@@ -69,7 +69,7 @@
 - 匹配失败必须返回 `pdo_unavailable`，并在错误详情中带上源实际支持的档位列表。
 - 协议与源声明不匹配时（要 fixed 但源只有 PPS，或反之）返回 `protocol_mismatch`。
 - `input.pd_set` 成功进入手动模式，保持到 `input.pd_clear` 或设备断电。
-- 手动模式下手动 PPS 合同必须继续按既有周期刷新，刷新使用用户指定的电压。
+- 手动模式下手动 PPS 合同必须继续按策略引擎的 `SinkPPSPeriodic`（5 秒，规范上限 10 秒）刷新，刷新使用用户指定的电压。
 - PD 合同中断后，手动模式自动重连，仍使用用户设定的档位。
 - `input.pd_clear` 必须立即回到自动模式并重新请求默认档位，不得等待下次自然重连。
 - `input.pd_reset` 保持当前档位不变，仅让该档位重新走一次能力选择与请求。
@@ -80,7 +80,7 @@
 ### SHOULD
 
 - `input.pd_get` 返回的 PDO 列表使用解码后形式，而非原始位。
-- 手动模式下每次刷新失败记录次数，便于判断源是否在拒绝该档位。
+- 手动模式下每次收到源对 Request 的 `Reject` 都计入 `refreshFailures`，便于判断源是否在拒绝该档位。
 
 ### MAY
 
@@ -103,17 +103,22 @@
 {
   "manual": true,
   "target": { "protocol": "pps", "voltage_mv": 9020, "current_ma": 1000 },
-  "contract": { "protocol": "pps", "voltage_mv": 9020, "current_ma": 1000 },
-  "degraded": false,
+  "contract": {
+    "status": "contract_9v_pps_1a",
+    "protocol": "pps",
+    "voltage_mv": 9020,
+    "current_ma": 1000
+  },
   "keepaliveCount": 11,
   "refreshFailures": 0,
-  "changedBy": "cli",
-  "sourcePdOs": [
+  "sourcePdos": [
     { "kind": "fixed", "voltage_mv": 5000, "max_ma": 3000 },
     { "kind": "pps", "min_mv": 3300, "max_mv": 21000, "max_ma": 3000 }
   ]
 }
 ```
+
+`contract.status` 沿用既有 `SinkStatus` 词表，其名称固定为 9 V 时代的写法；实际电压与电流以同级的 `protocol` / `voltage_mv` / `current_ma` 为准。
 
 ### devd IPC
 
@@ -162,7 +167,7 @@ isolapurr input pd-reset
 
 1. 固件：把硬编码的 `InputEvent::UsbContract9V1A` 改为可参数化的目标档位状态。
 2. 固件：在 `request()` 中按目标档位匹配 PDO，替换当前的固定 9V / PPS 9V 分支。
-3. 固件：keep-alive 刷新使用目标电压，而非 `pps_trim_mv` 微调。
+3. 固件：PPS keep-alive 交给策略引擎自带的 `SinkPPSPeriodic`（5 秒）；`get_event` 只在主机请求重协商时返回事件，不轮询。
 4. 固件：新增 `input.pd_*` JSONL 方法与状态字段。
 5. devd：新增 `device.input.pd_*` IPC 转发。
 6. CLI：新增 `isolapurr input` 子命令。
