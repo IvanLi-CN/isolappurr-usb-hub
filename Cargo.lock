@@ -1553,9 +1553,9 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "husb311"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b589186ff22d1f6d3c31391e10bb82ac541142557e7fb34d97754e321ac07e8"
+checksum = "99b16fbf83615557e530e95ad0317315f9adbcb3e876099d9ef4a794d627be02"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
