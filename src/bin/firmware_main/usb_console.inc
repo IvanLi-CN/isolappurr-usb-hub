@@ -145,7 +145,7 @@ async fn handle_usb_jsonl_request(
     }
 
 
-    if dispatch_input_pd_method(request, id.as_str(), &mut body, api_state).await {
+    if handle_input_pd_request(request, id.as_str(), &mut body, true) {
         return body;
     }
 

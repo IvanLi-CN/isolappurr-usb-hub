@@ -24,6 +24,13 @@ use usbpd_traits::{Driver, DriverRxError, DriverTxError};
 /// withdrew the contract. Reject such targets before changing any state.
 pub const MIN_INPUT_PD_VOLTAGE_MV: u32 = 5_000;
 
+/// Upper bound a host may name: PD 3.0 SPR tops out at 20 V fixed and 21 V
+/// PPS, and this profile has no EPR path.
+pub const MAX_INPUT_PD_VOLTAGE_MV: u32 = 21_000;
+
+/// Largest operating current a single PD contract can request.
+pub const MAX_INPUT_PD_CURRENT_MA: u32 = 5_000;
+
 /// U10 sink status visible to diagnostics without exposing its controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -673,8 +680,12 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
             };
             match chosen {
                 Ok(source) => {
-                    self.requested = NineVoltKind::Fixed;
-                    set_sink_status(SinkStatus::Requesting9V1A);
+                    let (kind, status) = match target.protocol {
+                        InputPdProtocol::Fixed => (NineVoltKind::Fixed, SinkStatus::Requesting9V1A),
+                        InputPdProtocol::Pps => (NineVoltKind::Pps, SinkStatus::Requesting9VPps1A),
+                    };
+                    self.requested = kind;
+                    set_sink_status(status);
                     // Record what was actually asked for. On a board with no
                     // input sensing this is the only voltage the firmware can
                     // report; whether the source honoured it is read off the
@@ -687,6 +698,9 @@ impl DevicePolicyManager for FixedNineVoltSinkDpm<'_> {
                 }
                 Err(_) => {
                     bump_pd_refresh_failures();
+                    // The vSafe5V fallback is not the previously accepted
+                    // contract, so drop the kind the transition reads back.
+                    self.requested = NineVoltKind::None;
                     set_sink_status(SinkStatus::SourceUnsupported);
                     let fallback = InputPdTarget {
                         protocol: InputPdProtocol::Fixed,

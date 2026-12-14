@@ -244,10 +244,15 @@ impl HardwareDiscoveryV1 {
         let anchor_husb = self.u10_husb311.positive() && self.u11_fusb.positive();
         // `tps-sw`: U17 alone is not an anchor, because all three variants
         // populate an INA226 at U17. The profile is only admitted when U17
-        // answers and U10 carries neither a FUSB302B nor a HUSB311, which is
-        // what separates the autonomous CH224Q input from the typed inputs.
-        let anchor_sw =
-            self.u17_ina226.positive() && !self.u10_fusb.positive() && !self.u10_husb311.positive();
+        // answers while U10 carries neither typed input controller and U11
+        // carries no FUSB302B source PHY. Requiring U11 matters: without it a
+        // typed board whose U10 probe failed (NACK, cold joint, rework) would
+        // resolve to
+        // `tps-sw` and admit commands for the wrong hardware.
+        let anchor_sw = self.u17_ina226.positive()
+            && !self.u10_fusb.positive()
+            && !self.u10_husb311.positive()
+            && !self.u11_fusb.positive();
         match (anchor_fusb, anchor_husb, anchor_sw) {
             (true, false, false) => DiscoveryState::Verified(HardwareProfile::TpsFusb),
             (false, true, false) => DiscoveryState::Verified(HardwareProfile::TpsHusb),
@@ -354,7 +359,11 @@ pub fn write_hardware_descriptor_json_with_runtime<W: fmt::Write>(
 ) -> fmt::Result {
     let state = discovery.classify();
     let compatibility = discovery.compatibility(compiled);
-    out.write_str("{\"schema\":1,\"compiledProfile\":\"")?;
+    write!(
+        out,
+        "{{\"schema\":{},\"compiledProfile\":\"",
+        HARDWARE_DISCOVERY_SCHEMA_V1
+    )?;
     out.write_str(compiled.as_str())?;
     out.write_str("\",\"discovery\":{\"state\":\"")?;
     out.write_str(state.as_str())?;

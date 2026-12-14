@@ -52,12 +52,12 @@ where
 async fn main(_spawner: Spawner) {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
-    let _psram = esp_hal::psram::Psram::new(
-        unsafe { esp_hal::peripherals::Peripherals::steal().PSRAM },
-        esp_hal::psram::PsramConfig::default(),
-    );
+    // One PSRAM instance owns the peripheral; the allocator registers the same
+    // mapped region, so init and the heap cannot disagree.
+    let psram =
+        esp_hal::psram::Psram::new(peripherals.PSRAM, esp_hal::psram::PsramConfig::default());
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
-    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram);
+    esp_alloc::psram_allocator!(&psram);
     let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0);
 
@@ -109,14 +109,23 @@ async fn main(_spawner: Spawner) {
     let mut i2c0 = BlockingAsyncI2c(i2c0);
     let mut i2c1 = BlockingAsyncI2c(i2c1);
 
-    // U17 sits on I2C0 (`SDA2/SCL2`) in the `tps-fusb` and `tps-husb`
-    // populations. It is read there only; `tps-sw` places it on I2C1, where it
-    // reports absent and the untyped-U10 anchor still separates that board.
+    // U17 shares I2C0 (`SDA2/SCL2`) with the typed inputs on `tps-fusb` and
+    // `tps-husb`, and sits on the system bus (I2C1) on `tps-sw`. Both reads are
+    // fixed-address and read-only; the first acknowledged pair is the placement
+    // in use, so a `tps-sw` board stays resolvable from this probe.
+    let u17_ina226 = {
+        let on_i2c0 = ina_id(&mut i2c0).await;
+        if on_i2c0.positive() {
+            on_i2c0
+        } else {
+            ina_id(&mut i2c1).await
+        }
+    };
     let observed = HardwareDiscoveryV1 {
         u10_fusb: fusb_id(&mut i2c0).await,
         u10_husb311: husb_id(&mut i2c0).await,
         u11_fusb: fusb_id(&mut i2c1).await,
-        u17_ina226: ina_id(&mut i2c0).await,
+        u17_ina226,
     };
     let state = observed.classify();
     let mut discovery = heapless::String::<768>::new();

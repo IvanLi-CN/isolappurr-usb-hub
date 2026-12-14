@@ -1,15 +1,17 @@
-// Input-side PD JSON: the requested target, the established contract, the
-// keep-alive counters, and the source's declared power data objects.
+// Input-side PD JSON: the requested target, the contract the policy engine
+// last established, the keep-alive counters, and the source's declared power
+// data objects.
 //
 // Kept out of `http_response.rs` so each file stays under the repo's source
 // length guard.
 
 /// Render the host-facing input PD state for `input.pd_get`.
 ///
-/// Reports the requested target and the established contract separately: the
-/// target is what the operator asked for, the contract is what the source
-/// actually agreed to. They differ while a request is in flight or after the
-/// source rejected it.
+/// `default_protocol` labels the automatic target that applies while no manual
+/// target is stored. `target` is what the operator asked for and `contract` is
+/// the contract the policy engine requested after capability selection; its
+/// `status` only reaches `contract_*` once the source answered Accept and
+/// PS_RDY. Neither field measures the rail, which this board cannot sense.
 pub fn write_input_pd_json(body: &mut String, default_protocol: &str) {
     use isolapurr_usb_hub::pd_i2c::usbpd_adapter::{
         input_pd_contract, input_pd_target, pd_keepalive_count, pd_refresh_failures, sink_status,

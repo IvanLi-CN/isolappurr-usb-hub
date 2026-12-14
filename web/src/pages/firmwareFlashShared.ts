@@ -235,7 +235,10 @@ export function classifyProbe(
       wifiIpv4,
       customHardwareName,
       capabilities: identifyCapability,
-      hardware: hardwareFromFirmware ?? hardware,
+      hardware:
+        hardwareFromFirmware && hardware
+          ? { ...hardware, ...hardwareFromFirmware }
+          : (hardwareFromFirmware ?? hardware),
     };
   }
   if (firmwareName) {
@@ -253,7 +256,10 @@ export function classifyProbe(
       wifiIpv4,
       customHardwareName,
       capabilities: identifyCapability,
-      hardware: hardwareFromFirmware ?? hardware,
+      hardware:
+        hardwareFromFirmware && hardware
+          ? { ...hardware, ...hardwareFromFirmware }
+          : (hardwareFromFirmware ?? hardware),
     };
   }
   return {

@@ -26,7 +26,7 @@
 
 ### Non-goals
 
-- 不做超压保护、不设 20 V 以上的上限（源声明的 SPR PDO 决定实际上限）；但保留 5000 mV 的**下限**，因为低于它板子会掉电。不引入额外的确认参数。
+- 不做超压保护；实际可达上限由源声明的 SPR PDO 决定，固件只把受理窗口限制在 PD 3.0 SPR（≤21000 mV），因为本版没有 EPR 路径。保留 5000 mV 的**下限**，因为低于它板子会掉电。不引入额外的确认参数。
 - 不把手动档位写入 EEPROM U21。
 - 不在第一版提供 Web / Desktop 图形界面。
 - 不改变输出侧（TPS55288 / SW2303）的 `power.*` 控制语义。
@@ -139,7 +139,7 @@ isolapurr input pd-reset
 | 码 | 含义 |
 |---|---|
 | `pdo_unavailable` | 源不支持该档位 |
-| `out_of_range` | `voltage_mv` 低于 5000 mV 或高于 48000 mV |
+| `out_of_range` | `voltage_mv` 低于 5000 mV 或高于 21000 mV（PD 3.0 SPR 上限，EPR 不在范围内）；`current_ma` 高于 5000 |
 | `protocol_mismatch` | 请求协议与源声明不符 |
 | `contract_failed` | 请求被拒且降级失败 |
 | `not_supported` | 当前 profile 不支持该能力 |

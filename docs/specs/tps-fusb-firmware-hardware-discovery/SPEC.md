@@ -1,6 +1,11 @@
 # `tps-fusb` Firmware and Hardware Discovery
 
-Status: 部分完成（2/6）
+Status: 部分完成
+
+已实现：共享 admission、物理拓扑发现、safe mismatch 模式、profile 构建门禁、
+catalog 兼容校验、host 烧录前后校验、`tps-husb` 检出向量。
+
+未完成：FUSB Source 模式 HIL、发布门禁。
 
 ## Related ADRs
 
@@ -124,7 +129,7 @@ The required positive topology anchors are:
 | Candidate profile | Required positive anchors | Explicit exclusions |
 | --- | --- | --- |
 | `tps-fusb` | U10 FUSB302B family ID at I2C0 `0x22` and U11 FUSB302B family ID at I2C1 `0x22`; both IDs must satisfy the documented `0x9x` family encoding and be stable across repeated reads | A single FUSB response, a reset/configure operation, or an inferred missing device is insufficient. |
-| `tps-sw` | U17 INA226 at I2C1 `0x41`, with both read-only manufacturer ID and die ID equal to the production HIL baseline (`0x5449`, `0x2260`) across repeated reads, **and** no FUSB302B or HUSB311 identity at U10 | U17 alone is excluded as an anchor because `tps-fusb` and `tps-husb` also populate an INA226 at U17; the untyped U10 is what separates the autonomous CH224Q input. SW2303 is excluded because it is unpowered in `BootSafety`. CH224Q is excluded from the initial predicate because it has no immutable ID and can share the FUSB address. |
+| `tps-sw` | U17 INA226 at I2C1 `0x41`, with both read-only manufacturer ID and die ID equal to the production HIL baseline (`0x5449`, `0x2260`) across repeated reads, **and** no FUSB302B or HUSB311 identity at U10, **and** no FUSB302B identity at U11 | U17 alone is excluded as an anchor because `tps-fusb` and `tps-husb` also populate an INA226 at U17; a U10 that answers to neither typed input controller together with a U11 that answers to no FUSB302B is what separates the autonomous CH224Q input from the typed boards. SW2303 is excluded because it is unpowered in `BootSafety`. CH224Q is excluded from the initial predicate because it has no immutable ID and can share the FUSB address. |
 | `tps-husb` | U10 HUSB311 at I2C0 `0x4E`, with both read-only identity registers equal to the production values (`VENDOR_ID` `0x2E99`, `PRODUCT_ID` `0x0311`) across repeated reads, plus the U11 FUSB302B family ID at I2C1 `0x22` | The `VENDOR_ID` low byte `0x99` is never used alone or as a high nibble: it lies inside the FUSB302B family range. A HUSB311 identity without the U11 FUSB302B anchor is an incomplete vector. |
 
 The U17 INA226 is powered from 3.3 V on all three boards but is placed on
@@ -305,8 +310,9 @@ from multi-profile flashing.
   or EEPROM operation.
 - Given `tps-fusb`, when both FUSB IDs are valid, then every profile reports
   `Verified(tps-fusb)`; no result follows from only one FUSB response.
-- Given `tps-sw`, when the I2C1 U17 INA226 ID pair is valid, then every profile
-  reports `Verified(tps-sw)` without accessing SW2303.
+- Given `tps-sw`, when the I2C1 U17 INA226 ID pair is valid, U10 answers to
+  neither typed input controller, and U11 answers to no FUSB302B, then every
+  profile reports `Verified(tps-sw)` without accessing SW2303.
 - Given `tps-husb`, when the U10 HUSB311 identity pair and the U11 FUSB302B ID
   are valid, then every profile reports `Verified(tps-husb)`; a lone `0x99`
   byte never produces `Verified(tps-fusb)`.
