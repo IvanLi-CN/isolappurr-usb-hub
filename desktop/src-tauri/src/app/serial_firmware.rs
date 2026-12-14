@@ -490,24 +490,23 @@ fn validate_hardware_compatibility(
     let detected = hardware
         .pointer("/discovery/detectedProfile")
         .and_then(|value| value.as_str());
-    if state != Some("verified") || detected != Some(compiled_profile) {
-        return Err(format!(
-            "firmware artifact is incompatible with detected hardware {}",
-            detected.unwrap_or("unknown")
-        ));
+    // The running image's own compatibility is not the admit condition: on a
+    // board holding the wrong image that state reads `mismatch`, and flashing
+    // the artifact compiled for the detected profile is exactly the repair.
+    // Require the detected profile to equal the artifact's compiled profile and
+    // refuse contradictory evidence; a report without a discovery block is a
+    // legacy image and stays the physical probe preflight's business.
+    if state == Some("conflicting") {
+        return Err("hardware discovery reported conflicting evidence".to_string());
+    }
+    if let Some(detected) = detected {
+        if detected != compiled_profile {
+            return Err(format!(
+                "firmware artifact is compiled for {compiled_profile} but the board reports {detected}"
+            ));
+        }
     }
     Ok(())
-}
-
-fn identify_port_for_confirmed_flash(port_path: &str) -> Result<PortIdentityCache, String> {
-    match identify_port_with_retries(port_path, 2, StdDuration::from_millis(400)) {
-        Ok(identity) => Ok(identity),
-        Err(first_err) if first_err.contains("serial response timed out") => {
-            let _ = run_firmware_reset(port_path);
-            identify_port_with_retries(port_path, 3, StdDuration::from_secs(1))
-        }
-        Err(err) => Err(err),
-    }
 }
 
 fn ensure_identity_matches(

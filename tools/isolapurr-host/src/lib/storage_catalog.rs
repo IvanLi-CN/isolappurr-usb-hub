@@ -321,14 +321,12 @@ pub fn validate_catalog_shape(catalog: &FirmwareCatalog) -> Vec<String> {
             match artifact.compatible_hardware.as_ref() {
                 Some(compatible)
                     if compatible.discovery_schema == 1
-                        && !compatible.profiles.is_empty()
-                        && compatible
-                            .profiles
-                            .iter()
-                            .all(|profile| profile == "tps-sw" || profile == "tps-fusb") => {}
+                        && compatible.profiles.iter().any(|profile| {
+                            Some(profile.as_str()) == artifact.compiled_profile.as_deref()
+                        }) => {}
                 _ => errors.push(format!(
-                    "artifact {} must declare compatibleHardware discoverySchema=1",
-                    artifact.artifact_id
+                    "artifact {} must declare compatibleHardware discoverySchema=1 listing its own compiledProfile",
+                    artifact.artifact_id,
                 )),
             }
         }

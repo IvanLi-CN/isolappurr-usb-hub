@@ -76,7 +76,11 @@ fn run_now(port_path: &str) -> anyhow::Result<Value> {
             continue;
         };
         match active.read(&mut buf) {
-            Ok(0) => {}
+            Ok(0) => {
+                // EOF: the port re-enumerated. Drop the handle and reopen it.
+                port = None;
+                std::thread::sleep(Duration::from_millis(200));
+            }
             Ok(n) => {
                 raw.push_str(&String::from_utf8_lossy(&buf[..n]));
                 if let Ok(value) = parse_output(&raw) {

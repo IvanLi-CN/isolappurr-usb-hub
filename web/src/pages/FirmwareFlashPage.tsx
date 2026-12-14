@@ -287,8 +287,8 @@ export function FirmwareFlashPage() {
         recoveryFlow &&
         transportMode === "local_usb") ||
       (!demoEnabled &&
-        (probe.hardware?.discoveryState !== "verified" ||
-          !probe.hardware.detectedProfile))
+        probe.hardware?.discoveryState !== undefined &&
+        probe.hardware?.discoveryState !== "verified")
     );
   const idleProbeSummary =
     probe.kind === "idle" && webSerialReadyForManualRead

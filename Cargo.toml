@@ -17,6 +17,7 @@ path = "./src/bin/main.rs"
 [[bin]]
 name = "board-topology-probe"
 path = "./src/bin/board_topology_probe.rs"
+required-features = ["board_topology_probe"]
 
 [dependencies]
 esp-hal = { version = "1.3.0", features = ["defmt", "esp32s3", "rt", "unstable"] }

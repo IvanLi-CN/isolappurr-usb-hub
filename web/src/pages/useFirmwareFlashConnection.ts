@@ -591,6 +591,7 @@ export function useFirmwareFlashConnection({
       const legacyProjectHardware: HardwareBoardInfo | undefined =
         infoResult.ok &&
         initialIdentity?.kind === "recognized" &&
+        initialIdentity?.variant === "tps-sw" &&
         !firmwareHardware
           ? {
               source: "firmware-profile",

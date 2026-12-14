@@ -24,7 +24,7 @@ async fn safe_mismatch_console(
                 // `usb_console_task` because the tps-husb runtime has no network
                 // API state: without Wi-Fi there is no `ApiSharedMutex` to
                 // service the rest of the JSONL methods.
-                if handle_input_pd_request(request, id.as_str(), &mut response) {
+                if handle_input_pd_request(request, id.as_str(), &mut response, false) {
                     let _ = usb.write_all(response.as_bytes()).await;
                     let _ = usb.write_all(b"\n").await;
                     let _ = usb.flush_async().await;
@@ -319,12 +319,19 @@ async fn husb311_input_runtime_task(
 
 /// Serve the `input.pd_*` JSONL methods.
 ///
-/// Returns true when the request was one of them, so the caller stops before
-/// the diagnostics-only handling. These methods are intentionally available in
-/// both the matched and the mismatch console: the mismatch console already
-/// refuses to touch the power paths, and being able to read or clear a stale
-/// manual target matters most exactly when the board is not the expected one.
-pub(crate) fn handle_input_pd_request(request: &str, id: &str, response: &mut alloc::string::String) -> bool {
+/// `allow_write` is false in the safe mismatch console, which may inspect the
+/// port but must not change a PD target: a mutating method returns `false` so
+/// the caller's `safe_mismatch` refusal answers it.
+///
+/// Returns true when the method was an `input.pd_*` request, so the caller
+/// stops before the diagnostics-only handling.
+#[cfg(feature = "net_http")]
+pub(crate) fn handle_input_pd_request(
+    request: &str,
+    id: &str,
+    response: &mut alloc::string::String,
+    allow_write: bool,
+) -> bool {
     use isolapurr_usb_hub::pd_i2c::usbpd_adapter::{
         request_input_pd_renegotiation, set_input_pd_target,
     };
@@ -334,11 +341,40 @@ pub(crate) fn handle_input_pd_request(request: &str, id: &str, response: &mut al
             || request.contains(&alloc::format!("\"method\": \"{method}\""))
     }
 
+    let matched = [
+        "input.pd_get",
+        "input.pd_set",
+        "input.pd_clear",
+        "input.pd_reset",
+    ]
+    .iter()
+    .any(|method| has(request, method));
+    if !matched {
+        return false;
+    }
+
+    // The contract belongs to the `tps-husb` input policy engine; the other
+    // profiles have no input PD surface to drive.
+    if !cfg!(feature = "board_tps_husb") {
+        write_jsonl_error(
+            response,
+            id,
+            "not_supported",
+            "input PD contracts are only available on the tps-husb profile",
+            false,
+        );
+        return true;
+    }
+
     if has(request, "input.pd_get") {
         let _ = write!(response, "{{\"id\":{},\"ok\":true,\"result\":", id);
         crate::net::write_input_pd_json(response, "pps");
         let _ = response.push('}');
         return true;
+    }
+
+    if !allow_write {
+        return false;
     }
 
     if has(request, "input.pd_clear") {
@@ -397,6 +433,7 @@ pub(crate) fn handle_input_pd_request(request: &str, id: &str, response: &mut al
 ///
 /// Validation happens before any state change so a rejected request leaves the
 /// previous target in place.
+#[cfg(feature = "net_http")]
 pub(crate) fn parse_input_pd_set(
     request: &str,
 ) -> Result<isolapurr_usb_hub::pd_i2c::usbpd_adapter::InputPdTarget, (&'static str, &'static str)> {
@@ -409,11 +446,14 @@ pub(crate) fn parse_input_pd_set(
     let voltage_mv =
         extract_json_u32(request, "voltage_mv").ok_or(("bad_request", "missing voltage_mv"))?;
     if voltage_mv < isolapurr_usb_hub::pd_i2c::usbpd_adapter::MIN_INPUT_PD_VOLTAGE_MV
-        || voltage_mv > 48_000
+        || voltage_mv > isolapurr_usb_hub::pd_i2c::usbpd_adapter::MAX_INPUT_PD_VOLTAGE_MV
     {
-        return Err(("out_of_range", "voltage_mv must be between 5000 and 48000"));
+        return Err(("out_of_range", "voltage_mv must be between 5000 and 21000"));
     }
     let current_ma = extract_json_u32(request, "current_ma").unwrap_or(0);
+    if current_ma > isolapurr_usb_hub::pd_i2c::usbpd_adapter::MAX_INPUT_PD_CURRENT_MA {
+        return Err(("out_of_range", "current_ma must be at most 5000"));
+    }
     Ok(InputPdTarget {
         protocol,
         voltage_mv,
@@ -426,6 +466,7 @@ pub(crate) fn parse_input_pd_set(
 ///
 /// Fails closed when no capability list has been published yet: without one the
 /// firmware cannot tell whether the request is satisfiable.
+#[cfg(feature = "net_http")]
 fn check_target_available(
     target: isolapurr_usb_hub::pd_i2c::usbpd_adapter::InputPdTarget,
 ) -> Result<(), (&'static str, &'static str)> {

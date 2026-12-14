@@ -21,7 +21,7 @@ fn unwrap_device_success_result(value: Value) -> anyhow::Result<Value> {
 }
 
 fn format_human_output(output: &Value) -> String {
-    if output.get("contract").is_some() && output.get("target").is_some() {
+    if output.get("keepaliveCount").is_some() {
         return format_input_pd_output(output);
     }
 
@@ -89,7 +89,7 @@ fn format_human_output(output: &Value) -> String {
 }
 
 fn describe_input_pd_point(point: Option<&Value>) -> String {
-    let Some(point) = point else {
+    let Some(point) = point.filter(|point| !point.is_null()) else {
         return "none".to_string();
     };
     let protocol = point
