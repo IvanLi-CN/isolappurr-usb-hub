@@ -45,7 +45,7 @@
 ### Out of scope
 
 - `docs/specs/tps-husb-dual-pd-hardware/SPEC.md` 中已冻结的硬件侧事实。
-- `docs/specs/hardware-profile-compatibility/SPEC.md` 中的 profile 匹配合同。
+- `docs/specs/tps-fusb-firmware-hardware-discovery/SPEC.md` 中的 profile 匹配合同。
 - EEPROM U21 的任何读写路径。
 - EPR（>20V）支持。本次只覆盖 PD 3.0 fixed 与 SPR PPS；EPR 需要额外的 `Enter_EPR_Mode` 流程，属独立工作项。
 
@@ -176,7 +176,7 @@ isolapurr input pd-reset
 ## 相关文档
 
 - `docs/specs/tps-husb-dual-pd-hardware/SPEC.md`
-- `docs/specs/hardware-profile-compatibility/SPEC.md`
+- `docs/specs/tps-fusb-firmware-hardware-discovery/SPEC.md`
 - `docs/adr/0004-input-tcpc-selection.md`
 - `docs/datasheets/husb311-datasheet.md`
 - `docs/mcu-resource-allocation-tps-husb.md`
