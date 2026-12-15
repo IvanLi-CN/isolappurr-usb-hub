@@ -164,10 +164,20 @@ static HARDWARE_DISCOVERY: Mutex<RefCell<Option<HardwareDiscoveryV1>>> =
     Mutex::new(RefCell::new(None));
 #[cfg(feature = "net_http")]
 static PSRAM_SIZE_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "board_tps_husb")]
 static HUSB_I2C0_BUS: static_cell::StaticCell<
     embassy_sync_07::mutex::Mutex<
         embassy_sync_07::blocking_mutex::raw::NoopRawMutex,
         isolapurr_usb_hub::pd_i2c::I2cAllowlist<esp_hal::i2c::master::I2c<'static, esp_hal::Async>>,
+    >,
+> = static_cell::StaticCell::new();
+#[cfg(feature = "board_tps_husb")]
+static HUSB_I2C1_BUS: static_cell::StaticCell<
+    embassy_sync_07::mutex::Mutex<
+        embassy_sync_07::blocking_mutex::raw::NoopRawMutex,
+        isolapurr_usb_hub::telemetry::TelemetryI2cAllowlist<
+            esp_hal::i2c::master::I2c<'static, esp_hal::Async>,
+        >,
     >,
 > = static_cell::StaticCell::new();
 
