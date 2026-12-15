@@ -48,6 +48,8 @@ uom = { version = "0.36.0", default-features = false, features = ["si", "u32"] }
 # Async runtime (used by Plan #0003 networking + future tasks)
 embassy-executor = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1"
+embassy-embedded-hal = "0.5"
+embassy-sync-07 = { package = "embassy-sync", version = "0.7" }
 embassy-time = { version = "0.5.0", default-features = false, features = ["defmt"] }
 
 # --- Optional Wi‑Fi + mDNS + HTTP stack (Plan #0003) -----------------------
@@ -76,7 +78,7 @@ smoltcp = { version = "0.12.0", default-features = false, features = [
     "socket-udp",
     "dns-max-server-count-4",
 ], optional = true }
-static_cell = { version = "2.1", optional = true }
+static_cell = "2.1"
 
 [features]
 default = ["net_http"]
@@ -89,7 +91,6 @@ net_http = [
     "dep:esp-radio",
     "dep:heapless",
     "dep:smoltcp",
-    "dep:static_cell",
     "esp-rtos/esp-alloc",
     "esp-rtos/esp-radio",
 ]

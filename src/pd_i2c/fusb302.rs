@@ -110,6 +110,6 @@ where
     // A source port is legitimately detached at boot. Do not block startup
     // waiting for a TOGDONE result; the source policy settles and routes the
     // CC pin when a sink attaches.
-    device.start_toggle(ToggleMode::Source).await?;
+    device.arm_toggle_detection(ToggleMode::Source).await?;
     Ok(())
 }

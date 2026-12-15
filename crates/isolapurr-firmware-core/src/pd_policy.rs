@@ -1,4 +1,4 @@
-/// Minimal PD 2.0 source policy used by the tps-fusb output port.
+/// Minimal PD 2.0 fixed 5 V source policy used by the legacy tps-fusb output port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceState {
     Detached,
@@ -52,7 +52,6 @@ impl SourcePolicy {
             state: SourceState::Detached,
         }
     }
-
     pub const fn state(self) -> SourceState {
         self.state
     }
@@ -60,7 +59,6 @@ impl SourcePolicy {
     pub const fn handle(&mut self, event: SourceEvent) -> SourceAction {
         use SourceAction::*;
         use SourceState::*;
-
         match (self.state, event) {
             (Detached, SourceEvent::Attach) => {
                 self.state = Prepare5V;

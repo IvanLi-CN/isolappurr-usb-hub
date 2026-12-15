@@ -25,8 +25,8 @@
 
 ## 本仓库当前状态
 
-- `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP、RpDefault 和 Source toggle，但当前没有运行时调用点。
-- `crates/isolapurr-firmware-core/src/pd_policy.rs` 已有最小的 Fixed 5 V 纯逻辑状态机，但尚未接入 U11 的实际 transport、TPS55288 或 GPIO36/37。
+- `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP、RpDefault 和 Source toggle；`tps-husb` 的 `husb_source_runtime.inc` 已接入该 PHY、Fixed Source policy、TPS55288 和 VBUS gate。
+- `crates/isolapurr-firmware-core/src/pd_source.rs` 现在提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；硬件运行时接入仍需实物互操作验证。
 - `tps-husb` 的近期交付范围已确定为 Fixed PDO 5 V、9 V、12 V、15 V、20 V，首阶段限制为最高 3 A / 60 W。
 - 产品最终目标是 Fixed + PPS Source：Fixed 保持上述五个主要档位；PPS 支持 3.3–21 V、20 mV 步进，电流以 50 mA 步进，单次请求不超过 5 A 和 100 W。超过首阶段 3 A / 60 W 的广告必须通过 5 A 线缆身份、可信输入功率预算、TPS55288 工作点、已资格验证的板级热/电气范围和无故障状态的正向检查；任一条件未知或不满足时限制为不超过 3 A / 60 W，且不广告超过该预算的 PPS APDO。PPS 仍是最终必须完成的能力，不因回退广告而免除实现和互操作验收。
 

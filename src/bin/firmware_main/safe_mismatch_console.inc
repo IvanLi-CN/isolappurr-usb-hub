@@ -214,7 +214,7 @@ async fn pd_heartbeat_task() -> ! {
 #[cfg(feature = "board_tps_husb")]
 #[embassy_executor::task]
 async fn husb311_input_runtime_task(
-    i2c: I2cAllowlist<I2c<'static, esp_hal::Async>>,
+    i2c: HusbI2cDevice,
     vin_en: Output<'static>,
     vin_sel: Output<'static>,
 ) {

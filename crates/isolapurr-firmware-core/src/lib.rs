@@ -9,6 +9,7 @@ pub mod identify;
 pub mod idle_bias;
 pub mod pd_i2c;
 pub mod pd_policy;
+pub mod pd_source;
 pub mod power_config;
 pub mod provisioning;
 pub mod sw2303_power_gate;

@@ -5,6 +5,7 @@ use isolapurr_firmware_core::hardware_discovery::{FUSB302_ADDRESS_7BIT, HUSB311_
 use crate::telemetry::hardware::{INA226_U13_ADDR_7BIT, INA226_U17_ADDR_7BIT};
 
 use super::SW2303_ADDR_7BIT;
+use super::TPS55288_ADDR_7BIT;
 
 pub const FUSB302_ADDR_7BIT: u8 = fusb302::DEFAULT_ADDRESS;
 /// 7-bit address of the HUSB311 input TCPC (`tps-husb` U10), owned by its driver.
@@ -62,6 +63,7 @@ fn ensure_allowed_address<E>(address: u8) -> Result<(), I2cAllowlistError<E>> {
     if address == SW2303_ADDR_7BIT
         || address == FUSB302_ADDR_7BIT
         || address == HUSB311_ADDR_7BIT
+        || address == TPS55288_ADDR_7BIT
         || address == INA226_U17_ADDR_7BIT
         || address == INA226_U13_ADDR_7BIT
     {

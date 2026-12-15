@@ -1,0 +1,400 @@
+//! Fixed-PDO USB-PD Source policy and wire-format helpers for `tps-husb`.
+
+pub const FIXED_PDO_VOLTAGES_MV: [u16; 5] = [5_000, 9_000, 12_000, 15_000, 20_000];
+pub const INITIAL_MAX_CURRENT_MA: u16 = 3_000;
+pub const INITIAL_MAX_POWER_MW: u32 = 60_000;
+pub const PD_DATA_SOURCE_CAPABILITIES: u8 = 1;
+pub const PD_DATA_REQUEST: u8 = 2;
+pub const PD_CONTROL_ACCEPT: u8 = 3;
+pub const PD_CONTROL_REJECT: u8 = 4;
+pub const PD_CONTROL_PS_RDY: u8 = 6;
+pub const PD_CONTROL_GET_SOURCE_CAP: u8 = 7;
+pub const PD_CONTROL_SOFT_RESET: u8 = 13;
+const PDO_CURRENT_STEP_MA: u16 = 10;
+const PDO_VOLTAGE_STEP_MV: u16 = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedPdo {
+    pub voltage_mv: u16,
+    pub max_current_ma: u16,
+}
+impl FixedPdo {
+    pub const fn new(voltage_mv: u16, max_current_ma: u16) -> Self {
+        Self {
+            voltage_mv,
+            max_current_ma,
+        }
+    }
+    pub const fn raw(self) -> u32 {
+        ((self.voltage_mv / PDO_VOLTAGE_STEP_MV) as u32) << 10
+            | (self.max_current_ma / PDO_CURRENT_STEP_MA) as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedPdoSet {
+    entries: [FixedPdo; 5],
+}
+impl FixedPdoSet {
+    pub const fn initial() -> Self {
+        let mut entries = [FixedPdo::new(0, 0); 5];
+        let mut index = 0;
+        while index < FIXED_PDO_VOLTAGES_MV.len() {
+            let voltage_mv = FIXED_PDO_VOLTAGES_MV[index];
+            let power_limited_ma = (INITIAL_MAX_POWER_MW * 1_000 / voltage_mv as u32) as u16;
+            let current_ma = if power_limited_ma < INITIAL_MAX_CURRENT_MA {
+                power_limited_ma
+            } else {
+                INITIAL_MAX_CURRENT_MA
+            };
+            entries[index] = FixedPdo::new(
+                voltage_mv,
+                current_ma / PDO_CURRENT_STEP_MA * PDO_CURRENT_STEP_MA,
+            );
+            index += 1;
+        }
+        Self { entries }
+    }
+    pub const fn len(self) -> usize {
+        self.entries.len()
+    }
+    pub const fn get(self, index: usize) -> Option<FixedPdo> {
+        if index < self.entries.len() {
+            Some(self.entries[index])
+        } else {
+            Option::None
+        }
+    }
+    pub const fn entries(self) -> [FixedPdo; 5] {
+        self.entries
+    }
+    pub fn encode(self) -> [u8; 20] {
+        let mut payload = [0u8; 20];
+        for (index, pdo) in self.entries.iter().enumerate() {
+            payload[index * 4..index * 4 + 4].copy_from_slice(&pdo.raw().to_le_bytes());
+        }
+        payload
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceRequest {
+    pub object_position: u8,
+    pub operating_current_ma: u16,
+    pub max_operating_current_ma: u16,
+    pub capability_mismatch: bool,
+    pub giveback: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestDecodeError {
+    InvalidPayloadLength,
+    InvalidObjectPosition,
+}
+pub fn decode_request(payload: &[u8]) -> Result<SourceRequest, RequestDecodeError> {
+    if payload.len() != 4 {
+        return Err(RequestDecodeError::InvalidPayloadLength);
+    }
+    let raw = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    let object_position = ((raw >> 28) & 0x0f) as u8;
+    if object_position == 0 || object_position > 7 {
+        return Err(RequestDecodeError::InvalidObjectPosition);
+    }
+    Ok(SourceRequest {
+        object_position,
+        operating_current_ma: ((raw >> 10) & 0x03ff) as u16 * PDO_CURRENT_STEP_MA,
+        max_operating_current_ma: (raw & 0x03ff) as u16 * PDO_CURRENT_STEP_MA,
+        capability_mismatch: raw & (1 << 26) != 0,
+        giveback: raw & (1 << 27) != 0,
+    })
+}
+
+/// Build a SOP PD2 Source/DFP message header.
+pub const fn source_header(message_type: u8, message_id: u8, data_objects: u8) -> u16 {
+    (message_type as u16 & 0x1f)
+        | (1 << 5)
+        | (1 << 6)
+        | (1 << 8)
+        | ((message_id as u16 & 0x7) << 9)
+        | ((data_objects as u16 & 0x7) << 12)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceState {
+    Detached,
+    Prepare5V,
+    AdvertiseCapabilities,
+    WaitRequest,
+    WaitAccept,
+    ConfigurePower,
+    WaitPowerReady,
+    Ready,
+    Fault,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceEvent {
+    Attach { external_vbus: bool },
+    VbusValid,
+    Request(SourceRequest),
+    AcceptSent,
+    PowerConfigured,
+    PowerReady,
+    GetSourceCap,
+    SoftReset,
+    HardReset,
+    Detach,
+    PowerFault,
+    ProtocolFault,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceAction {
+    EnableVbus5V,
+    DisableVbus,
+    SendSourceCapabilities,
+    SendAccept,
+    SendReject,
+    ConfigureOutput { voltage_mv: u16, current_ma: u16 },
+    SendPsRdy,
+    SendSoftReset,
+    SendHardReset,
+    None,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourcePolicy {
+    state: SourceState,
+    capabilities: FixedPdoSet,
+    pending_contract: Option<FixedPdo>,
+}
+impl Default for SourcePolicy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SourcePolicy {
+    pub const fn new() -> Self {
+        Self {
+            state: SourceState::Detached,
+            capabilities: FixedPdoSet::initial(),
+            pending_contract: Option::None,
+        }
+    }
+    pub const fn state(self) -> SourceState {
+        self.state
+    }
+    pub const fn capabilities(self) -> FixedPdoSet {
+        self.capabilities
+    }
+    pub const fn pending_contract(self) -> Option<FixedPdo> {
+        self.pending_contract
+    }
+    pub const fn handle(&mut self, event: SourceEvent) -> SourceAction {
+        use SourceAction::*;
+        use SourceState::*;
+        match (self.state, event) {
+            (_, SourceEvent::Detach) => {
+                self.state = Detached;
+                self.pending_contract = Option::None;
+                DisableVbus
+            }
+            (_, SourceEvent::PowerFault | SourceEvent::ProtocolFault) => {
+                self.state = Fault;
+                self.pending_contract = Option::None;
+                DisableVbus
+            }
+            (
+                Detached,
+                SourceEvent::Attach {
+                    external_vbus: true,
+                },
+            ) => {
+                self.state = Fault;
+                DisableVbus
+            }
+            (
+                Detached,
+                SourceEvent::Attach {
+                    external_vbus: false,
+                },
+            )
+            | (
+                Fault,
+                SourceEvent::Attach {
+                    external_vbus: false,
+                },
+            ) => {
+                self.state = Prepare5V;
+                self.pending_contract = Option::None;
+                EnableVbus5V
+            }
+            (Prepare5V, SourceEvent::VbusValid) => {
+                self.state = AdvertiseCapabilities;
+                SendSourceCapabilities
+            }
+            (AdvertiseCapabilities, SourceEvent::GetSourceCap)
+            | (WaitRequest, SourceEvent::GetSourceCap)
+            | (Ready, SourceEvent::GetSourceCap) => SendSourceCapabilities,
+            (AdvertiseCapabilities, SourceEvent::Request(request))
+            | (WaitRequest, SourceEvent::Request(request))
+            | (Ready, SourceEvent::Request(request)) => {
+                let Some(pdo) = self.capabilities.get(request.object_position as usize - 1) else {
+                    return SendReject;
+                };
+                if request.capability_mismatch
+                    || request.giveback
+                    || request.operating_current_ma == 0
+                    || request.operating_current_ma > pdo.max_current_ma
+                    || request.max_operating_current_ma < request.operating_current_ma
+                {
+                    return SendReject;
+                }
+                self.pending_contract =
+                    Some(FixedPdo::new(pdo.voltage_mv, request.operating_current_ma));
+                self.state = WaitAccept;
+                SendAccept
+            }
+            (WaitAccept, SourceEvent::AcceptSent) => {
+                let Some(contract) = self.pending_contract else {
+                    self.state = Fault;
+                    return DisableVbus;
+                };
+                self.state = ConfigurePower;
+                ConfigureOutput {
+                    voltage_mv: contract.voltage_mv,
+                    current_ma: contract.max_current_ma,
+                }
+            }
+            (ConfigurePower, SourceEvent::PowerConfigured) => {
+                self.state = WaitPowerReady;
+                None
+            }
+            (WaitPowerReady, SourceEvent::PowerReady) => {
+                self.state = Ready;
+                SendPsRdy
+            }
+            (_, SourceEvent::SoftReset) if !matches!(self.state, Detached | Fault) => {
+                self.state = AdvertiseCapabilities;
+                SendSourceCapabilities
+            }
+            (_, SourceEvent::HardReset) if !matches!(self.state, Detached | Fault) => {
+                self.state = Prepare5V;
+                self.pending_contract = Option::None;
+                SendHardReset
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn initial_pdos_cover_required_voltages_and_power_cap() {
+        let pdos = FixedPdoSet::initial();
+        let expected = [
+            FixedPdo::new(5000, 3000),
+            FixedPdo::new(9000, 3000),
+            FixedPdo::new(12000, 3000),
+            FixedPdo::new(15000, 3000),
+            FixedPdo::new(20000, 3000),
+        ];
+        assert_eq!(pdos.entries(), expected);
+        assert!(
+            pdos.entries()
+                .iter()
+                .all(|p| p.voltage_mv as u32 * p.max_current_ma as u32
+                    <= INITIAL_MAX_POWER_MW * 1000)
+        );
+    }
+    #[test]
+    fn fixed_pdo_wire_encoding_uses_pd_units() {
+        let payload = FixedPdoSet::initial().encode();
+        let raw = [
+            0x0001_912c,
+            0x0002_d12c,
+            0x0003_c12c,
+            0x0004_b12c,
+            0x0006_412c,
+        ];
+        for (i, e) in raw.into_iter().enumerate() {
+            assert_eq!(
+                u32::from_le_bytes(payload[i * 4..i * 4 + 4].try_into().unwrap()),
+                e
+            );
+        }
+    }
+    #[test]
+    fn request_parser_rejects_invalid_shape_and_decodes_fields() {
+        assert_eq!(
+            decode_request(&[0; 3]),
+            Err(RequestDecodeError::InvalidPayloadLength)
+        );
+        let raw = (2u32 << 28) | (150u32 << 10) | 200u32;
+        let r = decode_request(&raw.to_le_bytes()).unwrap();
+        assert_eq!(r.object_position, 2);
+        assert_eq!(r.operating_current_ma, 1500);
+        assert_eq!(r.max_operating_current_ma, 2000);
+    }
+    #[test]
+    fn accept_precedes_power_configuration_and_ps_rdy_follows_stable_power() {
+        let mut p = SourcePolicy::new();
+        assert_eq!(
+            p.handle(SourceEvent::Attach {
+                external_vbus: false
+            }),
+            SourceAction::EnableVbus5V
+        );
+        assert_eq!(
+            p.handle(SourceEvent::VbusValid),
+            SourceAction::SendSourceCapabilities
+        );
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1500,
+                max_operating_current_ma: 1500,
+                capability_mismatch: false,
+                giveback: false
+            })),
+            SourceAction::SendAccept
+        );
+        assert_eq!(p.state(), SourceState::WaitAccept);
+        assert_eq!(
+            p.handle(SourceEvent::AcceptSent),
+            SourceAction::ConfigureOutput {
+                voltage_mv: 9000,
+                current_ma: 1500
+            }
+        );
+        assert_eq!(p.handle(SourceEvent::PowerConfigured), SourceAction::None);
+        assert_eq!(p.state(), SourceState::WaitPowerReady);
+        assert_eq!(p.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy);
+        assert_eq!(p.state(), SourceState::Ready);
+    }
+    #[test]
+    fn external_vbus_and_invalid_rdo_are_not_accepted() {
+        let mut p = SourcePolicy::new();
+        assert_eq!(
+            p.handle(SourceEvent::Attach {
+                external_vbus: true
+            }),
+            SourceAction::DisableVbus
+        );
+        assert_eq!(p.state(), SourceState::Fault);
+        let mut p = SourcePolicy::new();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 6,
+                operating_current_ma: 500,
+                max_operating_current_ma: 500,
+                capability_mismatch: false,
+                giveback: false
+            })),
+            SourceAction::SendReject
+        );
+        assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+    }
+}

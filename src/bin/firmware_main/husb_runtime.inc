@@ -111,12 +111,16 @@
         _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names).unwrap());
     }
 
-    // U11 remains electrically inert until the output-source task owns the
-    // complete TPS/VBUS-gate sequence. Dropping this bus releases it without
-    // writing either FUSB302 or the output power controller.
-    drop(i2c1);
+    // U11 is on I2C1 (SDA/SCL); U10 and U14 share I2C0 (SDA2/SCL2).
+    // Neither output GPIO is enabled until the Source task validates the
+    // partner and completes the 5 V power-up sequence.
+    let husb_i2c0_bus = HUSB_I2C0_BUS.init(embassy_sync_07::mutex::Mutex::new(i2c0));
+    let husb_i2c1_bus = HUSB_I2C1_BUS.init(embassy_sync_07::mutex::Mutex::new(i2c1));
+    let source_i2c = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice::new(husb_i2c1_bus);
+    let tps_i2c = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice::new(husb_i2c0_bus);
+    _spawner.spawn(husb_source_runtime_task(source_i2c, tps_i2c, _vbus_gate, _ce_tps).unwrap());
     _spawner.spawn(pd_heartbeat_task().unwrap());
-    _spawner.spawn(husb311_input_runtime_task(i2c0, _vin_en, _vin_sel).unwrap());
+    _spawner.spawn(husb311_input_runtime_task(embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice::new(husb_i2c0_bus), _vin_en, _vin_sel).unwrap());
 
     // Boot prompt tone. Only a verified match reaches this point, so the safe
     // mismatch path above never sounds the buzzer.

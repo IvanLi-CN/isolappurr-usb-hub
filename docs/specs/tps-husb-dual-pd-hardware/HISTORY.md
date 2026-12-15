@@ -15,7 +15,7 @@
 
 - USB-C 输出的近期交付范围为 Fixed PDO 5 V、9 V、12 V、15 V、20 V，首阶段最高 3 A / 60 W。
 - 产品最终目标为 Fixed + PPS Source。Fixed 档位为 5/9/12/15/20 V；PPS 范围为 3.3–21 V、20 mV 电压步进和 50 mA 电流步进。条件允许时最高为 5 A / 100 W：5 A 必须有有效的 5 A 电子标记线缆身份，输入功率必须有可信余量，TPS55288 和板级电热保护必须通过对应工作点资格验证；任一能力未知或失效时广告不得超过 3 A / 60 W，也不得广告超出该功率包络的 PPS APDO。PPS 能力与互操作验收仍为最终必交付项，功率回退不构成取消或失败豁免。
-- PPS 不属于首阶段 Fixed 交付；后续实现必须复用 U11 FUSB302B PHY 边界，并补齐 APDO、PPS Request、PS_RDY、keep-alive 和重协商行为。
+- 首阶段 Fixed Source runtime 已接入 U11 FUSB302B、TPS55288 和 VBUS gate，但仍需实物互操作与电气验证；PPS 不属于首阶段 Fixed 交付，后续实现必须补齐 APDO、PPS Request、PS_RDY、keep-alive 和重协商行为。
 - 公开实现案例表明 FUSB302B 可用于 PD 3.0/PPS 协商，但案例主要覆盖 Sink；本项目仍以自身 Source 协议、功率和互操作测试作为验收依据。
 
 ## Related Changes
