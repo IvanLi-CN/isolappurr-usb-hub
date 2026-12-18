@@ -6,6 +6,7 @@ async fn safe_mismatch_console(
     mut usb: UsbSerialJtag<'static, esp_hal::Async>,
     discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
     device_names: Option<&'static net::DeviceNames>,
+    matched: bool,
 ) -> ! {
     use embedded_io_async::Write as _;
     use isolapurr_firmware_core::hardware_discovery::write_hardware_descriptor_json;
@@ -24,7 +25,7 @@ async fn safe_mismatch_console(
                 // `usb_console_task` because the tps-husb runtime has no network
                 // API state: without Wi-Fi there is no `ApiSharedMutex` to
                 // service the rest of the JSONL methods.
-                if handle_input_pd_request(request, id.as_str(), &mut response, false) {
+                if handle_input_pd_request(request, id.as_str(), &mut response, matched) {
                     let _ = usb.write_all(response.as_bytes()).await;
                     let _ = usb.write_all(b"\n").await;
                     let _ = usb.flush_async().await;
@@ -39,6 +40,18 @@ async fn safe_mismatch_console(
                     || request.contains("\"method\": \"pd.diagnostics\"");
 
                 if !read_only {
+                    if matched {
+                        let _ = write!(
+                            response,
+                            "{{\"id\":{},\"ok\":false,\"error\":{{\"code\":\"not_supported\",\"message\":\"the tps-husb USB console serves info, diagnostics and the input PD contract; this method has no tps-husb implementation\",\"retryable\":false}}}}",
+                            id.as_str()
+                        );
+                        let _ = usb.write_all(response.as_bytes()).await;
+                        let _ = usb.write_all(b"\n").await;
+                        let _ = usb.flush_async().await;
+                        len = 0;
+                        continue;
+                    }
                     let _ = write!(
                         response,
                         "{{\"id\":{},\"ok\":false,\"error\":{{\"code\":\"safe_mismatch\",\"message\":\"Only info and diagnostics are available until the compiled profile matches the physical board.\",\"retryable\":false}}}}",
@@ -101,6 +114,8 @@ async fn safe_mismatch_console(
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_role_control(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_detect(),
                 );
+                let _ = write!(response, ",\"pdSource\":");
+                let _ = write_source_pd_json(&mut response);
                 response.push_str("}}}");
                 let _ = usb.write_all(response.as_bytes()).await;
                 let _ = usb.write_all(b"\n").await;
@@ -123,7 +138,23 @@ async fn fusb_diagnostics_console(
     discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
     device_names: &'static net::DeviceNames,
 ) -> ! {
-    safe_mismatch_console(usb, discovery, Some(device_names)).await
+    safe_mismatch_console(usb, discovery, Some(device_names), false).await
+}
+
+/// Console for a verified `tps-husb` board.
+///
+/// The profile has no network API state, so this console is the only JSONL
+/// surface: it serves identity, diagnostics (including the output-PD
+/// snapshot) and the input PD contract methods, and answers every other
+/// method with `not_supported` instead of the mismatch refusal.
+#[cfg(feature = "net_http")]
+#[embassy_executor::task]
+async fn husb_console(
+    usb: UsbSerialJtag<'static, esp_hal::Async>,
+    discovery: isolapurr_firmware_core::hardware_discovery::HardwareDiscoveryV1,
+    device_names: &'static net::DeviceNames,
+) -> ! {
+    safe_mismatch_console(usb, discovery, Some(device_names), true).await
 }
 
 /// Run U10 independently of boot diagnostics. A protocol or I2C fault must

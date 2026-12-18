@@ -87,7 +87,8 @@
         )
         .expect("USB serial/JTAG init")
         .into_async();
-            safe_mismatch_console(usb, observed, Some(device_names)).await;
+            safe_mismatch_console(usb, observed, Some(device_names), false).await;
+
         }
         #[cfg(not(feature = "net_http"))]
         loop {
@@ -108,7 +109,7 @@
         )
         .expect("USB serial/JTAG init")
         .into_async();
-        _spawner.spawn(fusb_diagnostics_console(usb, observed, device_names).unwrap());
+        _spawner.spawn(husb_console(usb, observed, device_names).unwrap());
     }
 
     // U11 is on I2C1 (SDA/SCL); U10 and U14 share I2C0 (SDA2/SCL2).

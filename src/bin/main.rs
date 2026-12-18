@@ -241,6 +241,7 @@ static REBOOT_PENDING: AtomicBool = AtomicBool::new(false);
 
 include!("firmware_main/usb_console.inc");
 include!("firmware_main/safe_mismatch_console.inc");
+include!("firmware_main/pd_source_status.inc");
 #[cfg(feature = "board_tps_husb")]
 include!("firmware_main/husb_source_runtime.inc");
 include!("firmware_main/usb_console_port_action.inc");

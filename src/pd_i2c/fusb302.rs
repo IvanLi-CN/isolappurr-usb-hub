@@ -1,8 +1,8 @@
 use embassy_time::Timer;
 use embedded_hal_async::i2c::I2c;
 use fusb302::{
-    CcPin, CcPull, DataRole, Fusb302, PdRevision, PhyConfig, PowerRole, ReceiveSopMask, RetryCount,
-    ToggleMode, ToggleStatus,
+    CcPin, CcPull, DataRole, Fusb302, HostCurrent, PdRevision, PhyConfig, PowerRole,
+    ReceiveSopMask, RetryCount, ToggleMode, ToggleStatus,
 };
 
 #[derive(Debug)]
@@ -71,8 +71,12 @@ where
             data_role: DataRole::Ufp,
             auto_goodcrc: true,
             retry_count: RetryCount::Three,
-            auto_soft_reset: true,
-            auto_hard_reset: true,
+            // The Source policy owns recovery and re-advertisement. Leaving
+            // automatic resets enabled would keep the TX FIFO occupied with
+            // an implicit Soft/Hard Reset after a lost GoodCRC, preventing the
+            // next periodic Source_Capabilities attempt from being submitted.
+            auto_soft_reset: false,
+            auto_hard_reset: false,
             receive_sop: ReceiveSopMask::NONE,
         })
         .await?;
@@ -82,9 +86,11 @@ where
     settle_cc(device, false).await
 }
 
-/// Configure the U11 FUSB302 as the PD2 source PHY with RpDefault.
-/// The published 0.1 API exposes only the default host-current selection;
-/// higher Rp/current modes are deliberately not reachable here.
+/// Configure the U11 FUSB302 as the PD2 source PHY advertising 3 A.
+///
+/// The Type-C Rp current must match the advertised PDO current: an
+/// `RpDefault` (900 mA) advertisement contradicts the 3 A Source capabilities
+/// and a sink without PD would limit itself to 900 mA.
 pub async fn configure_source<I2C>(
     device: &mut Fusb302<I2C>,
 ) -> Result<(), FusbSetupError<I2C::Error>>
@@ -104,7 +110,7 @@ where
             receive_sop: ReceiveSopMask::NONE,
         })
         .await?;
-    device.set_host_current_default().await?;
+    device.set_host_current(HostCurrent::MilliAmps3000).await?;
     device.set_cc_pull(CcPin::Cc1, CcPull::Up).await?;
     device.set_cc_pull(CcPin::Cc2, CcPull::Up).await?;
     // A source port is legitimately detached at boot. Do not block startup

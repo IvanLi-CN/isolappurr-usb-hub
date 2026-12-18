@@ -1417,8 +1417,6 @@ dependencies = [
 [[package]]
 name = "fusb302"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6528727a4e2c85eca2ebc4ea295fe2245a4e4158faa10819f7f7f0f83914177"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",

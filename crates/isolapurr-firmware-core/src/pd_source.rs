@@ -323,6 +323,11 @@ mod tests {
         }
     }
     #[test]
+    fn source_capabilities_header_is_pd20_source_dfp_with_five_objects() {
+        assert_eq!(source_header(PD_DATA_SOURCE_CAPABILITIES, 0, 5), 0x5161);
+    }
+
+    #[test]
     fn request_parser_rejects_invalid_shape_and_decodes_fields() {
         assert_eq!(
             decode_request(&[0; 3]),
