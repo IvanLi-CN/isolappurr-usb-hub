@@ -107,7 +107,7 @@ for diagnostics.
   `0xAD bit7`.
 - In `auto_follow`, firmware MUST force TPS cable compensation to `0V rise`
   and apply the saved SW2303 line-compensation value.
-- In `auto_follow`, firmware MUST quantize the SW2303 request current down to TPS55288 `IOUT_LIMIT` 50 mA register steps without subtracting an additional safety margin, so a negotiated PPS 3 A contract programs `3000 mA` when the runtime thermal power cap permits a 3 A current limit; the applied `IOUT_LIMIT` MUST NOT be lower than the negotiated request unless the runtime thermal power cap yields a lower current limit.
+- In `auto_follow`, firmware MUST quantize the SW2303 request current down to TPS55288 `IOUT_LIMIT` 50 mA register steps without subtracting an additional safety margin, so a negotiated PPS 3 A contract programs `3000 mA` when the runtime thermal power cap permits a 3 A current limit; the applied `IOUT_LIMIT` MUST NOT be lower than the negotiated request except when 50 mA quantization, the `ILIM_MAX_MA` clamp, or the runtime thermal power cap yields a lower current limit.
 - In `manual`, firmware MUST force SW2303 line compensation off and apply the
   saved TPS cable-compensation rise.
 - Web UI MUST add `TPS cable compensation` inside `Output mode` between

@@ -29,7 +29,7 @@ On `tps-sw`, SW2303 negotiates the USB-PD/PPS contract and exposes the current r
 
 - A negotiated PPS `12500 mV @ 3000 mA` contract reports `tps_setpoint.iout_limit_ma=2950`.
 - A `5000 mV @ 3250 mA` fixed idle request reports `tps_setpoint.iout_limit_ma=3200`.
-- The TPS output stage enters constant-current regulation below the negotiated contract current, so a full-contract load can droop VBUS.
+- Expected TPS55288 behavior: the output stage enters constant-current regulation at the programmed `IOUT_LIMIT`, below the negotiated contract current, so a full-contract load can droop VBUS. This hardware effect remains a HIL verification item.
 
 ## Root cause
 
