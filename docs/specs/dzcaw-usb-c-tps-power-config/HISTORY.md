@@ -2,7 +2,7 @@
 
 ## Auto-Follow TPS IOUT_LIMIT Contract Mapping
 
-- Removed the 50 mA safety-margin subtraction from the auto-follow TPS55288 `IOUT_LIMIT` quantization. A negotiated PPS 3 A contract now programs `3000 mA` instead of `2950 mA`, and a `5 V @ 3250 mA` fixed request programs `3250 mA` instead of `3200 mA`; the thermal cap remains applied before quantization.
+- Removed the 50 mA safety-margin subtraction from the auto-follow TPS55288 `IOUT_LIMIT` quantization. A negotiated PPS 3 A contract now programs `3000 mA` instead of `2950 mA`, and a `5 V @ 3250 mA` fixed request programs `3250 mA` instead of `3200 mA`; the runtime thermal power clamp remains applied before quantization.
 - Added host coverage importing the production `src/pd_i2c/tps55288.rs` conversion code for the PPS 3 A, fixed 3250 mA, thermal clamp, and quantization cases.
 
 ## PPS3 Current-Limit Register

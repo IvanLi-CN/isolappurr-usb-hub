@@ -41,7 +41,7 @@ Quantize the requested current down to the TPS55288 50 mA grid without subtracti
 
 ## Guardrails / Reuse notes
 
-- Do not subtract a protection margin from a negotiated USB-PD/PPS contract current when writing TPS55288 `IOUT_LIMIT`; floor only to the register grid or to a lower thermal cap.
+- Do not subtract a protection margin from a negotiated USB-PD/PPS contract current when writing TPS55288 `IOUT_LIMIT`; floor only to the register grid or to a lower thermal-clamped current limit.
 - Do not lower advertised PPS current capability to match an accidental TPS `IOUT_LIMIT` shortfall; fix the setpoint mapping instead.
 - Keep the thermal clamp before quantization and do not use this rule to bypass owner-configured manual current limits.
 
