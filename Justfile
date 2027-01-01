@@ -45,6 +45,7 @@ test-feature-exclusivity:
 
 fmt:
 	cargo +stable fmt
+	cargo +stable fmt --manifest-path crates/fusb302/Cargo.toml
 
 source-lengths:
 	python3 scripts/check_source_lengths.py --root {{ROOT}}
