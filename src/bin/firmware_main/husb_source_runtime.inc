@@ -790,14 +790,7 @@ async fn source_session(
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
                     }
-                    // Give the TPS55288 current limit 10% headroom above the
-                    // negotiated current so a sink drawing its full contract
-                    // current does not sit on the current-limit threshold.
-                    let ilim_ma = contract
-                        .max_current_ma
-                        .saturating_add(contract.max_current_ma / 10)
-                        .min(6_350);
-                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: ilim_ma }).await {
+                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
                         source_fault(source_setpoint_fault(&error));
 
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
