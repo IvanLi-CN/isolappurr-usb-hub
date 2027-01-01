@@ -325,10 +325,14 @@ async fn source_session(
         (lower_mv / 420).saturating_sub(1).min(63) as u8
     }
 
-    /// Smallest MDAC step whose nominal threshold is at or above 105% of target.
+    /// Smallest MDAC step whose nominal threshold is at or above 105% of target,
+    /// plus one step of comparator quantization margin.
     fn upper_mdac_step(target_mv: u16) -> u8 {
         let upper_mv = (target_mv as u32 * 105) / 100;
-        ((upper_mv + 419) / 420).saturating_sub(1).min(63) as u8
+        // The FUSB302 VBUS comparator is quantized to 420 mV steps. Keep one
+        // extra step of margin so a 5 V output sitting just above the 5.46 V
+        // step does not fail the contract window and tear down the session.
+        ((upper_mv + 419) / 420).min(63) as u8
     }
 
     async fn vbus_within_contract<I2C>(
