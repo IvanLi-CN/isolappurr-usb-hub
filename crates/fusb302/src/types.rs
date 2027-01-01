@@ -163,7 +163,7 @@ impl InterruptMasks {
     ///
     /// [`Fusb302::take_toggle_result`]: crate::Fusb302::take_toggle_result
     pub const fn toggle_detection() -> Self {
-        Self::new(0xfe, 0xbf, 0x01)
+        Self::new(0xff, 0xbf, 0x01)
     }
 
     pub(crate) const fn primary(self) -> u8 {
@@ -176,6 +176,19 @@ impl InterruptMasks {
 
     pub(crate) const fn extended_b(self) -> u8 {
         self.extended_b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_detection_masks_bc_lvl_interrupt() {
+        assert_eq!(
+            InterruptMasks::toggle_detection(),
+            InterruptMasks::new(0xff, 0xbf, 0x01)
+        );
     }
 }
 

@@ -17,6 +17,30 @@ impl<E> From<fusb302::Error<E>> for FusbSetupError<E> {
     }
 }
 
+/// Stop autonomous toggling and route the settled CC pin to the measurement,
+/// transmit, and pull-up/pull-down blocks.
+pub async fn route_cc<I2C>(
+    device: &mut Fusb302<I2C>,
+    pin: CcPin,
+    source: bool,
+) -> Result<(), fusb302::Error<I2C::Error>>
+where
+    I2C: I2c,
+{
+    device.stop_toggle().await?;
+    device.set_measure_cc(Some(pin)).await?;
+    device.set_tx_cc(pin).await?;
+    let other = match pin {
+        CcPin::Cc1 => CcPin::Cc2,
+        CcPin::Cc2 => CcPin::Cc1,
+    };
+    device
+        .set_cc_pull(pin, if source { CcPull::Up } else { CcPull::Down })
+        .await?;
+    device.set_cc_pull(other, CcPull::Open).await?;
+    Ok(())
+}
+
 async fn settle_cc<I2C>(
     device: &mut Fusb302<I2C>,
     source: bool,
@@ -37,17 +61,7 @@ where
             let pin = status
                 .settled_cc()
                 .expect("settled toggle status has a CC pin");
-            device.stop_toggle().await?;
-            device.set_measure_cc(Some(pin)).await?;
-            device.set_tx_cc(pin).await?;
-            let other = match pin {
-                CcPin::Cc1 => CcPin::Cc2,
-                CcPin::Cc2 => CcPin::Cc1,
-            };
-            device
-                .set_cc_pull(pin, if source { CcPull::Up } else { CcPull::Down })
-                .await?;
-            device.set_cc_pull(other, CcPull::Open).await?;
+            route_cc(device, pin, source).await?;
             return Ok(pin);
         }
         Timer::after_millis(5).await;

@@ -31,6 +31,8 @@ IsolaPurr USB Hub 是一个带 USB‑C 上行口、一个 USB‑C 下行口和�
   - ESP32‑S3 固件（Rust `no_std`），用于对电源/协议芯片进行动态控制与状态读取（后续会逐步补齐功能）。  
 - `crates/isolapurr-firmware-core/`
   - 固件共享 `no_std` core crate，承载可在 host 上测试的纯逻辑，例如电源配置、显示策略、idle-bias 计算、遥测推导与 EEPROM 记录编码。
+- `crates/fusb302/`
+  - 本地 vendored `fusb302` PHY 驱动，通过 `[patch.crates-io]` 覆盖上游 0.2.2，提供 Source 所需的 `HostCurrent`、`TOG_RD_ONLY` 等控制。
 - `web/`  
   - React SPA Web 界面（Vite + React + TypeScript），支持 GitHub Pages 部署。  
 - `tools/isolapurr-host/`

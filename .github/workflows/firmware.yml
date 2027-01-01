@@ -96,6 +96,13 @@ jobs:
           host="$(rustc +stable -vV | sed -n 's/^host: //p')"
           cargo +stable test --manifest-path crates/isolapurr-firmware-core/Cargo.toml --target "$host"
 
+      - name: Test vendored fusb302 (host)
+        if: steps.gate.outputs.run_build == 'true'
+        run: |
+          set -euo pipefail
+          host="$(rustc +stable -vV | sed -n 's/^host: //p')"
+          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --features async --target "$host"
+
       - name: Install host deps
         if: steps.gate.outputs.run_build == 'true'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
@@ -116,6 +123,15 @@ jobs:
             --version "${GITHUB_REF_NAME:-dev}" \
             --git-sha "$GITHUB_SHA" \
             --build-id "$GITHUB_RUN_ID"
+
+      - name: Build tps-husb firmware profile
+        if: steps.gate.outputs.run_build == 'true'
+        run: |
+          set -euo pipefail
+          cargo build --release \
+            --target-dir target/board_tps_husb \
+            --no-default-features \
+            --features net_http,board_tps_husb
 
       - name: Upload firmware catalog and payloads
         if: steps.gate.outputs.run_build == 'true'

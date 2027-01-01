@@ -45,8 +45,8 @@ async fn source_session(
     use fusb302::InterruptMasks;
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
-        decode_request, source_header, FixedPdoSet, SourceAction, SourceEvent, SourcePolicy,
-        SourceState, MAX_CURRENT_MA_5A,
+        decode_request, source_header, SourceAction, SourceEvent, SourcePolicy, SourceState,
+        MAX_CURRENT_MA_5A,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
     };
@@ -184,8 +184,21 @@ async fn source_session(
             source_header(message_type, message_id, data_objects),
             payload,
         )
-        .map_err(|_| fusb302::Error::Receive(fusb302::ReceiveError::InvalidSopToken(0)))?;
+        .map_err(fusb302::Error::Packet)?;
         send_packet(phy, &packet).await
+    }
+
+    async fn send_source_capabilities<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        message_id: &mut u8,
+        capabilities: &[u8],
+    ) -> Result<(), fusb302::Error<I2C::Error>>
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        send(phy, PD_DATA_SOURCE_CAPABILITIES, *message_id, capabilities).await?;
+        *message_id = (*message_id + 1) & 7;
+        Ok(())
     }
 
     /// PD2 header for a Cable Plug message (SOP'/SOP''): the power-role and
@@ -365,8 +378,18 @@ async fn source_session(
                 Err(_) => {}
             }
         }
-        let _ = phy.set_measure_cc(Some(cc)).await;
-        let _ = phy.set_tx_cc(cc).await;
+        if let Err(error) = phy.set_measure_cc(Some(cc)).await {
+            if let fusb302::Error::I2c(bus) = error {
+                source_i2c_error(classify_i2c_error(&bus));
+            }
+            result = Err(());
+        }
+        if let Err(error) = phy.set_tx_cc(cc).await {
+            if let fusb302::Error::I2c(bus) = error {
+                source_i2c_error(classify_i2c_error(&bus));
+            }
+            result = Err(());
+        }
         // Allow the BMC switch and measure block to settle before the next PD
         // packet. The VBUS comparator temporarily disconnects the active CC
         // route, and an immediate FIFO start can otherwise lose the first
@@ -412,7 +435,6 @@ async fn source_session(
     where
         E: embedded_hal::i2c::Error,
     {
-        use embedded_hal::i2c::Error as _;
         match error {
             tps55288::Error::I2c(bus) => match bus.kind() {
                 embedded_hal::i2c::ErrorKind::NoAcknowledge(_) => 2,
@@ -426,7 +448,6 @@ async fn source_session(
     where
         E: embedded_hal::i2c::Error,
     {
-        use embedded_hal::i2c::Error as _;
         match error.kind() {
             embedded_hal::i2c::ErrorKind::NoAcknowledge(_) => 1,
             embedded_hal::i2c::ErrorKind::Bus => 2,
@@ -665,12 +686,12 @@ async fn source_session(
         return;
     };
     let mut tps_state = TpsApplyState::new();
-    let mut policy = SourcePolicy::new();
     let mut message_id = 0u8;
     let mut current_contract_mv = 5_000u16;
-    let mut max_current_ma = 3_000u16;
-    let mut available_power_mw = 0u32;
-    let mut capabilities = FixedPdoSet::initial().encode();
+    let mut max_current_ma: u16;
+    let mut available_power_mw: u32;
+    let mut capabilities: [u8; 20];
+    let mut policy: SourcePolicy;
 
     loop {
         let toggle = match phy.take_toggle_result().await {
@@ -685,28 +706,33 @@ async fn source_session(
                 return;
             }
         };
-        if !matches!(toggle, fusb302::ToggleStatus::SourceCc1 | fusb302::ToggleStatus::SourceCc2) {
+        let active_cc = if matches!(
+            toggle,
+            fusb302::ToggleStatus::SourceCc1 | fusb302::ToggleStatus::SourceCc2
+        ) {
+            toggle.settled_cc()
+        } else {
+            None
+        };
+        let Some(active_cc) = active_cc else {
+            if phy
+                .arm_toggle_detection(fusb302::ToggleMode::Source)
+                .await
+                .is_err()
+            {
+                source_fault(SOURCE_FAULT_CC_SETTLE);
+                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                return;
+            }
             continue;
-        }
-        let Some(active_cc) = toggle.settled_cc() else { continue };
+        };
         source_cc(match active_cc {
             fusb302::CcPin::Cc1 => 1,
             fusb302::CcPin::Cc2 => 2,
         });
-        if phy.stop_toggle().await.is_err()
-            || phy.set_measure_cc(Some(active_cc)).await.is_err()
-            || phy.set_tx_cc(active_cc).await.is_err()
-            || phy.set_cc_pull(active_cc, fusb302::CcPull::Up).await.is_err()
-            || phy
-                .set_cc_pull(
-                    match active_cc {
-                        fusb302::CcPin::Cc1 => fusb302::CcPin::Cc2,
-                        fusb302::CcPin::Cc2 => fusb302::CcPin::Cc1,
-                    },
-                    fusb302::CcPull::Open,
-                )
-                .await
-                .is_err()
+        if isolapurr_usb_hub::pd_i2c::fusb302::route_cc(&mut phy, active_cc, true)
+            .await
+            .is_err()
             || phy.flush_fifos().await.is_err()
             || phy.pd_reset().await.is_err()
             || phy.set_interrupt_masks(InterruptMasks::new(0xff, 0xc0, 0x01)).await.is_err()
@@ -818,12 +844,11 @@ async fn source_session(
         // capabilities message with the same MessageID until GoodCRC arrives.
         let mut capabilities_sent = false;
         for _ in 0..3 {
-            if send(&mut phy, PD_DATA_SOURCE_CAPABILITIES, message_id, &capabilities)
+            if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
                 .await
                 .is_ok()
             {
                 capabilities_sent = true;
-                message_id = (message_id + 1) & 7;
                 break;
             }
             Timer::after_millis(20).await;
@@ -862,12 +887,40 @@ async fn source_session(
                         let _ = phy.set_cc_pull(active_cc, fusb302::CcPull::Up).await;
                         let _ = phy.set_measure_cc(Some(active_cc)).await;
                         let _ = phy.set_tx_cc(active_cc).await;
-                        let _ = phy.set_vconn(Some(other_cc(active_cc))).await;
                         let _ = phy.flush_fifos().await;
                         let _ = phy.pd_reset().await;
                         let _ = phy
                             .set_interrupt_masks(InterruptMasks::new(0xff, 0xc0, 0x01))
                             .await;
+                        let attached = match cc_attached(&mut phy, active_cc).await {
+                            Ok(attached) => attached,
+                            Err(()) => {
+                                source_fault(SOURCE_FAULT_CC_SETTLE);
+                                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                                return;
+                            }
+                        };
+                        if !attached {
+                            let _ = phy.set_vconn(None).await;
+                            let _ = phy.set_cc_pull(active_cc, fusb302::CcPull::Open).await;
+                            let _ = phy
+                                .set_cc_pull(other_cc(active_cc), fusb302::CcPull::Open)
+                                .await;
+                            source_session_reset();
+                            source_fault(SOURCE_FAULT_DETACH);
+                            source_stage(SOURCE_STAGE_DETACHED);
+                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                            let _ = phy.set_host_current(fusb302::HostCurrent::Default).await;
+                            if phy
+                                .arm_toggle_detection(fusb302::ToggleMode::Source)
+                                .await
+                                .is_err()
+                            {
+                                source_fault(SOURCE_FAULT_CC_SETTLE);
+                            }
+                            break;
+                        }
+                        let _ = phy.set_vconn(Some(other_cc(active_cc))).await;
                         if enable_5v_output(
                             tps_i2c,
                             &mut tps_state,
@@ -890,24 +943,32 @@ async fn source_session(
                         source_request(0, 0);
                         source_advertised(0);
                         source_stage(SOURCE_STAGE_VBUS_5V);
-                        let _ = policy.handle(SourceEvent::Attach {
-                            external_vbus: false,
-                        });
-                        let _ = policy.handle(SourceEvent::VbusValid);
-                        if send(
-                            &mut phy,
-                            PD_DATA_SOURCE_CAPABILITIES,
-                            message_id,
-                            &capabilities,
-                        )
-                        .await
-                        .is_err()
+                        if !matches!(
+                            policy.handle(SourceEvent::Attach {
+                                external_vbus: false,
+                            }),
+                            SourceAction::EnableVbus5V
+                        ) {
+                            source_fault(SOURCE_FAULT_HARD_RESET);
+                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                            return;
+                        }
+                        if !matches!(
+                            policy.handle(SourceEvent::VbusValid),
+                            SourceAction::SendSourceCapabilities
+                        ) {
+                            source_fault(SOURCE_FAULT_HARD_RESET);
+                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                            return;
+                        }
+                        if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
+                            .await
+                            .is_err()
                         {
                             source_fault(SOURCE_FAULT_TRANSMIT);
                             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                             return;
                         }
-                        message_id = (message_id + 1) & 7;
                         source_advertised(5);
                         source_stage(SOURCE_STAGE_ADVERTISED);
                         source_fault(SOURCE_FAULT_NONE);
@@ -933,19 +994,10 @@ async fn source_session(
                         }
                     };
                     if !attached {
-                        source_fault(SOURCE_FAULT_DETACH);
                         let _ = phy.set_vconn(None).await;
                         source_session_reset();
                         source_fault(SOURCE_FAULT_DETACH);
                         source_stage(SOURCE_STAGE_DETACHED);
-                        max_current_ma = 3_000;
-                        available_power_mw = 0;
-                        source_max_current(max_current_ma);
-                        source_input_budget_mw(0);
-                        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
-                        capabilities = policy.capabilities().encode();
-                        message_id = 0;
-                        current_contract_mv = 5_000;
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         if phy.set_host_current(fusb302::HostCurrent::Default).await.is_err()
                             || phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err()
@@ -958,11 +1010,8 @@ async fn source_session(
                     // Source_Capabilities is a periodic broadcast while the
                     // source waits for the sink's Request message. A lost
                     // GoodCRC is not a regulator fault.
-                    if matches!(
-                        policy.state(),
-                        SourceState::AdvertiseCapabilities | SourceState::WaitRequest
-                    ) {
-                        if send(&mut phy, PD_DATA_SOURCE_CAPABILITIES, message_id, &capabilities)
+                    if matches!(policy.state(), SourceState::AdvertiseCapabilities) {
+                        if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
                             .await
                             .is_ok()
                         {
@@ -971,7 +1020,6 @@ async fn source_session(
                                 source_advertised(5);
                                 source_stage(SOURCE_STAGE_ADVERTISED);
                             }
-                            message_id = (message_id + 1) & 7;
                         }
                     }
                     continue;
@@ -1015,12 +1063,14 @@ async fn source_session(
             };
             match action {
                 SourceAction::SendSourceCapabilities => {
-                    if send(&mut phy, PD_DATA_SOURCE_CAPABILITIES, message_id, &capabilities).await.is_err() {
+                    if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
+                        .await
+                        .is_err()
+                    {
                         source_fault(SOURCE_FAULT_TRANSMIT);
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
                     }
-                    message_id = (message_id + 1) & 7;
                 }
                 SourceAction::AcceptSoftReset => {
                     // PD R3.2 6.7.1.1: receiving Soft_Reset resets the
@@ -1032,20 +1082,14 @@ async fn source_session(
                         return;
                     }
                     message_id = (message_id + 1) & 7;
-                    if send(
-                        &mut phy,
-                        PD_DATA_SOURCE_CAPABILITIES,
-                        message_id,
-                        &capabilities,
-                    )
-                    .await
-                    .is_err()
+                    if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
+                        .await
+                        .is_err()
                     {
                         source_fault(SOURCE_FAULT_TRANSMIT);
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
                     }
-                    message_id = (message_id + 1) & 7;
                     source_advertised(5);
                     source_stage(SOURCE_STAGE_ADVERTISED);
                 }
@@ -1163,8 +1207,12 @@ async fn source_session(
                 }
                 SourceAction::EnableVbus5V
                 | SourceAction::ConfigureOutput { .. }
-                | SourceAction::SendPsRdy
-                | SourceAction::None => {}
+                | SourceAction::SendPsRdy => {
+                    source_fault(SOURCE_FAULT_PROTOCOL);
+                    disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                    return;
+                }
+                SourceAction::None => {}
             }
         }
     }

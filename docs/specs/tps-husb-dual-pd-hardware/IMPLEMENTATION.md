@@ -65,7 +65,7 @@
 ## Remaining Gaps
 
 - 尚未保存可编辑 PCB 源文件、BOM 或贴装文件；Gerber 是制造导出物。
-- 独立固件 profile、冷启动、双输入、10 A 热设计、30 V 极限及更高功率的 USB-PD 合同仍未由本次材料证明。
+- 发布镜像与冷启动、双输入、10 A 热设计、30 V 极限及更高功率的 USB-PD 合同仍未由本次材料证明。
 - USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、3 A 空载合同建立、输入预算门控和 5 A 线缆发现；按当前阶段要求未做带载测试。尚未用协议分析仪核对全部 PD 时序，也未验证 20 V / 5 A 满载 100 W 与 5 A 板级热/电气资格。
 - LoadLynx 的已发布 `loadlynx pd set` CLI 要求 USB/devd transport，而当前保存设备只有 LAN transport；本次通过 LoadLynx 的 HTTP/Web PD 设置接口切换 PDO，不将该方式视为已发布 CLI 能力。
 - PPS Source 与完整 5 A / 100 W 交付仍未实现或验证。

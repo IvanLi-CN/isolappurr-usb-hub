@@ -136,7 +136,6 @@ pub enum SourceState {
     Detached,
     Prepare5V,
     AdvertiseCapabilities,
-    WaitRequest,
     WaitAccept,
     ConfigurePower,
     WaitPowerReady,
@@ -152,8 +151,6 @@ pub enum SourceEvent {
     PowerConfigured,
     PowerReady,
     SoftReset,
-    HardReset,
-    Detach,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAction {
@@ -205,11 +202,6 @@ impl SourcePolicy {
         use SourceAction::*;
         use SourceState::*;
         match (self.state, event) {
-            (_, SourceEvent::Detach) => {
-                self.state = Detached;
-                self.pending_contract = Option::None;
-                None
-            }
             (
                 Detached,
                 SourceEvent::Attach {
@@ -240,7 +232,6 @@ impl SourcePolicy {
                 SendSourceCapabilities
             }
             (AdvertiseCapabilities, SourceEvent::Request(request))
-            | (WaitRequest, SourceEvent::Request(request))
             | (Ready, SourceEvent::Request(request)) => {
                 let Some(index) = request.object_position.checked_sub(1) else {
                     return SendReject;
@@ -285,11 +276,6 @@ impl SourcePolicy {
                 self.state = AdvertiseCapabilities;
                 self.pending_contract = Option::None;
                 AcceptSoftReset
-            }
-            (_, SourceEvent::HardReset) if !matches!(self.state, Detached | Fault) => {
-                self.state = Prepare5V;
-                self.pending_contract = Option::None;
-                None
             }
             _ => None,
         }
@@ -349,6 +335,8 @@ mod tests {
         assert_eq!(r.object_position, 2);
         assert_eq!(r.operating_current_ma, 1500);
         assert_eq!(r.max_operating_current_ma, 2000);
+        assert!(!r.capability_mismatch);
+        assert!(!r.giveback);
     }
     #[test]
     fn accept_precedes_power_configuration_and_ps_rdy_follows_stable_power() {
@@ -485,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn soft_and_hard_reset_require_explicit_recovery_actions() {
+    fn soft_reset_requires_accept_action() {
         let mut p = SourcePolicy::new();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
@@ -496,8 +484,6 @@ mod tests {
             SourceAction::AcceptSoftReset
         );
         assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
-        assert_eq!(p.handle(SourceEvent::HardReset), SourceAction::None);
-        assert_eq!(p.state(), SourceState::Prepare5V);
     }
 
     #[test]
@@ -554,26 +540,30 @@ mod tests {
     }
 
     #[test]
-    fn detach_disables_vbus_and_clears_pending_contract() {
+    fn decode_request_flags_reach_policy_rejection() {
         let mut p = SourcePolicy::new();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
         p.handle(SourceEvent::VbusValid);
-        assert_eq!(
-            p.handle(SourceEvent::Request(SourceRequest {
-                object_position: 2,
-                operating_current_ma: 1_000,
-                max_operating_current_ma: 1_000,
-                capability_mismatch: false,
-                giveback: false,
-            })),
-            SourceAction::SendAccept
-        );
-        assert!(p.pending_contract().is_some());
-        assert_eq!(p.handle(SourceEvent::Detach), SourceAction::None);
-        assert_eq!(p.state(), SourceState::Detached);
-        assert_eq!(p.pending_contract(), None);
+        let base = (2u32 << 28) | (100u32 << 10) | 100u32;
+        for (flag, name) in [
+            (1u32 << 26, "capability_mismatch"),
+            (1u32 << 27, "giveback"),
+        ] {
+            let request = decode_request(&(base | flag).to_le_bytes()).unwrap();
+            assert_eq!(request.object_position, 2, "{name}");
+            assert_eq!(request.operating_current_ma, 1000, "{name}");
+            assert_eq!(request.max_operating_current_ma, 1000, "{name}");
+            assert_eq!(request.capability_mismatch, flag == (1 << 26), "{name}");
+            assert_eq!(request.giveback, flag == (1 << 27), "{name}");
+            assert_eq!(
+                p.handle(SourceEvent::Request(request)),
+                SourceAction::SendReject,
+                "{name}"
+            );
+            assert_eq!(p.state(), SourceState::AdvertiseCapabilities, "{name}");
+        }
     }
 
     #[test]
