@@ -68,6 +68,7 @@ static SOURCE_CABLE_VCONN: AtomicU8 = AtomicU8::new(0);
 static SOURCE_VBUS_DBG: AtomicU32 = AtomicU32::new(0);
 static SOURCE_I2C_ERR: AtomicU8 = AtomicU8::new(0);
 static SOURCE_TPS_DIAG: AtomicU32 = AtomicU32::new(0);
+static SOURCE_U17_DIAG: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn source_stage(stage: u8) {
     SOURCE_STAGE.store(stage, Ordering::Release);
@@ -119,6 +120,10 @@ pub(crate) fn source_i2c_error(code: u8) {
 
 pub(crate) fn source_tps_diag(value: u32) {
     SOURCE_TPS_DIAG.store(value, Ordering::Release);
+}
+
+pub(crate) fn source_u17_diag(value: u32) {
+    SOURCE_U17_DIAG.store(value, Ordering::Release);
 }
 
 /// Record the FUSB302 configuration registers at the point of use:
@@ -183,10 +188,9 @@ pub(crate) fn source_tps_probe(before: u8, after: u8) {
     SOURCE_TPS_PROBE_AFTER.store(after, Ordering::Release);
 }
 
-/// Record the regulator side of the 5 V step: the U17 bus voltage on
-/// VOUT_TPS plus the TPS55288 MODE and STATUS bytes. The FUSB302 comparator
-/// only sees the far side of Q6, so a low VBUS reading alone cannot say
-/// whether the converter or the switch failed.
+/// Record the output-voltage confirmation from U17 INA226 on VOUT_TPS.
+/// TPS55288 MODE/STATUS and the FUSB302 external-VBUS comparator remain
+/// diagnostics; contract voltage gating uses U17.
 pub(crate) fn source_rail_mv(millivolts: u16) {
     SOURCE_RAIL_MV.store(millivolts, Ordering::Release);
 }
@@ -262,7 +266,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"u17Diag\":\"0x{:08x}\",\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
@@ -302,6 +306,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_TPS_MODE.load(Ordering::Acquire),
         SOURCE_TPS_STATUS.load(Ordering::Acquire),
         SOURCE_TPS_DIAG.load(Ordering::Acquire),
+        SOURCE_U17_DIAG.load(Ordering::Acquire),
     )?;
     let pdos = FixedPdoSet::for_max_current_ma(SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire));
     for (index, pdo) in pdos.entries().iter().enumerate() {

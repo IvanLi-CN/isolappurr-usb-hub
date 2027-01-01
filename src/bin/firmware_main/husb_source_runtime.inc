@@ -291,13 +291,13 @@ async fn source_session(
         (current_ma, plugs, vdo1, vdo2)
     }
 
-    /// Sample the VBUS comparator and restore the settled CC route.
+    /// Sample the FUSB302 VBUS comparator for the pre-enable external-VBUS
+    /// safety check and restore the settled CC route.
     ///
     /// `configure_vbus_measurement` disconnects MEAS_CC1/2 as the data sheet
     /// requires, so the PHY cannot receive or transmit BMC again until the CC
-    /// measurement and transmit routes are restored.
-    /// Any I2C error is returned as `Err(())`; a failed probe must never be
-    /// interpreted as a valid voltage result (especially for the upper bound).
+    /// measurement and transmit routes are restored. Output voltage
+    /// confirmation for contracts uses U17 INA226, not this comparator.
     async fn vbus_above<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
         threshold: fusb302::VbusThreshold,
@@ -356,46 +356,11 @@ async fn source_session(
         result
     }
 
-    /// Conservative FUSB302 comparator window for each advertised Fixed PDO.
-    ///
-    /// FUSB302B comparator steps are 420 mV. The 9-20 V pairs lie inside the
-    /// PD vSrcNew range (95%-105%), so a passing check cannot report a voltage
-    /// outside the contract tolerance. The 5 V tolerance is narrower than two
-    /// DAC steps; its upper guard is 5.04 V and the lower bound relies on the
-    /// TPS55288's +/-1% reference regulation rather than the 4.62 V comparator
-    /// step.
-    fn vbus_window_steps(target_mv: u16) -> Option<(u8, u8)> {
-        match target_mv {
-            5_000 => Some((10, 11)),   // > 4.62 V and < 5.04 V
-            9_000 => Some((20, 21)),   // > 8.82 V and < 9.24 V
-            12_000 => Some((27, 29)),  // > 11.76 V and < 12.60 V
-            15_000 => Some((33, 36)),  // > 14.28 V and < 15.54 V
-            20_000 => Some((45, 48)),  // > 19.32 V and < 20.58 V
-            _ => None,
-        }
-    }
-
-    async fn vbus_within_contract<I2C>(
-        phy: &mut fusb302::Fusb302<I2C>,
-        target_mv: u16,
-        cc: fusb302::CcPin,
-    ) -> Result<bool, ()>
-    where
-        I2C: embedded_hal_async::i2c::I2c,
-    {
-        let Some((lower_step, upper_step)) = vbus_window_steps(target_mv) else {
-            return Ok(false);
-        };
-        let Some(lower) = fusb302::VbusThreshold::from_mdac_step(lower_step) else {
-            return Ok(false);
-        };
-        let Some(upper) = fusb302::VbusThreshold::from_mdac_step(upper_step) else {
-            return Ok(false);
-        };
-        if !vbus_above(phy, lower, cc).await? {
-            return Ok(false);
-        }
-        Ok(!vbus_above(phy, upper, cc).await?)
+    /// PD vSrcNew static window: 95%-105% of the negotiated Fixed PDO voltage.
+    fn rail_within_contract(rail_mv: u16, target_mv: u16) -> bool {
+        let lower = (target_mv as u32 * 95) / 100;
+        let upper = (target_mv as u32 * 105) / 100;
+        (rail_mv as u32) >= lower && (rail_mv as u32) <= upper
     }
 
     fn classify_tps_error<E>(error: &tps55288::Error<E>) -> u8
@@ -500,18 +465,28 @@ async fn source_session(
                 .is_ok()
     }
 
-    async fn read_rail_mv(i2c: &mut HusbI2cDevice) -> u16 {
+    async fn read_rail_mv(i2c: &mut HusbI2cDevice) -> Result<u16, ()> {
         let mut monitor = ina226::INA226::new(
             &mut *i2c,
             isolapurr_usb_hub::telemetry::hardware::INA226_U17_ADDR_7BIT,
         );
-        match monitor.bus_voltage_raw().await {
-            Ok(raw) => raw * 125 / 100,
-            Err(_) => 0,
-        }
+        // INA226 bus voltage LSB is 1.25 mV. Use u32 arithmetic: 20 V is
+        // 16000 LSB and raw * 125 overflows u16 above ~5.2 V.
+        monitor
+            .bus_voltage_raw()
+            .await
+            .map(|raw| ((u32::from(raw) * 125 + 50) / 100) as u16)
+            .map_err(|_| ())
     }
 
     async fn rail_report(i2c: &mut HusbI2cDevice) -> (u8, u8) {
+        let mut monitor = ina226::INA226::new(
+            &mut *i2c,
+            isolapurr_usb_hub::telemetry::hardware::INA226_U17_ADDR_7BIT,
+        );
+        let u17_config = monitor.configuration_raw().await.unwrap_or(0xffff);
+        let u17_bus = monitor.bus_voltage_raw().await.unwrap_or(0xffff);
+        source_u17_diag(((u17_config as u32) << 16) | u17_bus as u32);
         let mut dev = tps55288::Tps55288::with_address(
             &mut *i2c,
             isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
@@ -724,28 +699,19 @@ async fn source_session(
             return;
         }
         vbus_gate.set_high();
-        let mut rail_mv = 0u16;
+        let mut rail_mv: Option<u16> = None;
         for _ in 0..40 {
             Timer::after_millis(5).await;
-            let sample = read_rail_mv(tps_i2c).await;
-            if sample > rail_mv {
-                rail_mv = sample;
+            if let Ok(sample) = read_rail_mv(tps_i2c).await {
+                rail_mv = Some(sample);
             }
         }
         let (tps_mode, tps_status) = rail_report(tps_i2c).await;
-        source_rail(rail_mv, tps_mode, tps_status);
+        source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
         source_stage(SOURCE_STAGE_VBUS_5V);
-        // VBUS_TPS is only meaningful while the converter drives it: a floating
-        // rail keeps stale charge after the regulator stops, which would make
-        // the PHY comparator report a valid 5 V with no source behind it.
-        // U17 is telemetry on VOUT_TPS and may be stale or unavailable while
-        // the converter is starting. FUSB302 measures the actual USB-C VBUS
-        // net, so use that comparator as the safety gate and keep U17 only as
-        // diagnostic telemetry.
-        let vbus_valid = matches!(
-            vbus_within_contract(&mut phy, 5_000, active_cc).await,
-            Ok(true)
-        );
+        // U17 INA226 on VOUT_TPS is the output-voltage confirmation source.
+        // A failed or out-of-window INA226 read must never report VBUS valid.
+        let vbus_valid = matches!(rail_mv, Some(sample) if rail_within_contract(sample, 5_000));
         if !vbus_valid || !matches!(policy.handle(SourceEvent::VbusValid), SourceAction::SendSourceCapabilities) {
             source_fault(SOURCE_FAULT_VBUS_INVALID);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
@@ -790,9 +756,10 @@ async fn source_session(
                             return;
                         }
                     };
-                    let live_mv = read_rail_mv(tps_i2c).await;
-                    if live_mv > 0 {
-                        source_rail_mv(live_mv);
+                    if let Ok(live_mv) = read_rail_mv(tps_i2c).await {
+                        if live_mv > 0 {
+                            source_rail_mv(live_mv);
+                        }
                     }
                     if status.status0 & (1 << 7) == 0 {
                         source_fault(SOURCE_FAULT_DETACH);
@@ -959,42 +926,40 @@ async fn source_session(
                     source_stage(SOURCE_STAGE_POWER_CONFIGURED);
                     if !matches!(policy.handle(SourceEvent::PowerConfigured), SourceAction::None) { continue }
                     let mut rail = 0u16;
-                    for _ in 0..5 {
-                        Timer::after_millis(5).await;
-                        let sample = read_rail_mv(tps_i2c).await;
-                        if sample > rail {
-                            rail = sample;
-                        }
-                    }
-                    source_rail_mv(rail);
-                    // The FUSB302 comparator is the authoritative VBUS gate.
-                    // U17 is diagnostic telemetry only: its INA226 bus-voltage
-                    // register has been observed to report a small fraction of
-                    // the actual output and must not fail a valid contract.
                     let mut stable = false;
                     loop {
                         if Instant::now() >= settle_deadline {
                             break;
                         }
-                        match vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await {
-                            Ok(true) => {
+                        match read_rail_mv(tps_i2c).await {
+                            Ok(sample) if rail_within_contract(sample, contract.voltage_mv) => {
+                                rail = sample;
                                 stable = true;
                                 break;
                             }
-                            Ok(false) | Err(()) => {}
+                            Ok(sample) => {
+                                rail = sample;
+                            }
+                            Err(()) => {}
                         }
                         if Instant::now() >= settle_deadline {
                             break;
                         }
                         Timer::after_millis(5).await;
                     }
+                    source_rail_mv(rail);
+                    let _ = rail_report(tps_i2c).await;
                     let tps_ready = tps_contract_ready(tps_i2c, contract.voltage_mv).await;
+                    let final_rail = read_rail_mv(tps_i2c).await.ok();
+                    let final_rail_ok = final_rail
+                        .map(|sample| rail_within_contract(sample, contract.voltage_mv))
+                        .unwrap_or(false);
+                    if let Some(sample) = final_rail {
+                        source_rail_mv(sample);
+                    }
                     let vbus_ready = stable
                         && tps_ready
-                        && matches!(
-                            vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await,
-                            Ok(true)
-                        );
+                        && final_rail_ok;
                     let ready_now = Instant::now();
                     if vbus_ready
                         && ready_now < ready_deadline
