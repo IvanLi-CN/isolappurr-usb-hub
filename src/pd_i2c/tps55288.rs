@@ -211,7 +211,9 @@ impl TpsApplyState {
 ///
 /// Notes:
 /// - Voltage is quantized with floor/truncation (never exceeds request due to rounding).
-/// - Current limit applies a 50 mA safety margin before quantization when feasible.
+/// - Current limit is quantized down to the TPS55288 50 mA register grid without
+///   subtracting an extra safety margin, so an already-aligned negotiated contract
+///   current is programmed exactly.
 pub fn power_request_to_setpoint(request: PowerRequest) -> PowerSetpoint {
     power_request_to_setpoint_with_current_limit(request, request.i_req_ma)
 }
@@ -224,7 +226,7 @@ pub fn power_request_to_setpoint_with_current_limit(
         output_enabled: true,
         discharge_enabled: false,
         v_out_mv: quantize_vout_mv_floor(request.v_req_mv),
-        i_lim_ma: quantize_ilim_ma_floor_with_margin(requested_current_limit_ma),
+        i_lim_ma: quantize_ilim_ma_floor(requested_current_limit_ma),
     }
 }
 
@@ -236,10 +238,9 @@ fn quantize_vout_mv_floor(mv: u16) -> u16 {
     VOUT_MIN_MV + steps * VOUT_LSB_MV
 }
 
-pub fn quantize_ilim_ma_floor_with_margin(ma: u16) -> u16 {
+pub fn quantize_ilim_ma_floor(ma: u16) -> u16 {
     use tps55288::registers::{ILIM_LSB_MA, ILIM_MAX_MA};
 
-    let ma = ma.saturating_sub(ILIM_LSB_MA);
     let ma = ma.min(ILIM_MAX_MA);
     (ma / ILIM_LSB_MA) * ILIM_LSB_MA
 }

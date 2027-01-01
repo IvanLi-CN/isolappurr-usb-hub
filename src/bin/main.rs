@@ -115,7 +115,7 @@ use isolapurr_usb_hub::pd_i2c::sw2303::{
 #[cfg(feature = "board_tps_sw")]
 use isolapurr_usb_hub::pd_i2c::tps55288::{
     TpsApplyState, apply_cable_compensation, apply_light_load_mode, apply_setpoint,
-    boot_supply_setpoint, power_request_to_setpoint, quantize_ilim_ma_floor_with_margin,
+    boot_supply_setpoint, power_request_to_setpoint, quantize_ilim_ma_floor,
     stop_output_and_enable_discharge,
 };
 #[cfg(feature = "board_tps_sw")]

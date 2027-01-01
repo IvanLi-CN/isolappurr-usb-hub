@@ -14,4 +14,5 @@ sw2303 = "0.0.2"
 embedded-hal = "1"
 embedded-hal-async = "1"
 sw2303 = { version = "0.0.2", features = ["async"] }
+tps55288 = { package = "tps55288-rs", git = "https://github.com/IvanLi-CN/tps55288-rs", rev = "e451aa816ef97fb08ae162ed2baca414d0b22823", features = ["async"] }
 

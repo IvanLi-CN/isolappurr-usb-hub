@@ -1,5 +1,9 @@
 # Implementation
 
+## Auto-Follow TPS IOUT_LIMIT
+
+`power_request_to_setpoint` and the runtime `auto_follow` path floor the SW2303 request current onto the TPS55288 50 mA `IOUT_LIMIT` grid without subtracting a 50 mA safety margin. A negotiated PPS 3 A contract therefore programs `3000 mA` (and a `5 V` fixed `3250 mA` request programs `3250 mA`) whenever the thermal cap allows it; the runtime thermal clamp still applies before quantization. The removed margin caused the TPS output stage to enter constant-current regulation 50 mA below the negotiated contract current. `crates/isolapurr-firmware-core/tests/tps55288_setpoint.rs` imports the production conversion code and locks the PPS 3 A, fixed 3250 mA, thermal-clamp, and quantization cases. Host tests cover the setpoint math; hardware current-limit behavior remains a HIL concern.
+
 ## PPS3 Current-Limit Application
 
 `apply_enable_profile` calls the typed `sw2303` `set_pps3_current_limit` API after `configure_pd`. Firmware and firmware-core resolve the published crates.io `sw2303` version `0.0.2` through `Cargo.lock`, whose registry checksum identifies the release package. The driver owns the PPS3 current-limit register semantics, performs the read-modify-write, preserves unrelated bits, and propagates I2C errors. A saved `3000` selects `Pps3CurrentLimit::I3A`; `5000` selects `Pps3CurrentLimit::I5A`. The independent `pd_pps_5a` setting, EEPROM encoding, and full readback success gate retain their existing behavior.
