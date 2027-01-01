@@ -3,8 +3,6 @@
 pub const FIXED_PDO_VOLTAGES_MV: [u16; 5] = [5_000, 9_000, 12_000, 15_000, 20_000];
 pub const INITIAL_MAX_CURRENT_MA: u16 = 3_000;
 pub const MAX_CURRENT_MA_5A: u16 = 5_000;
-pub const INITIAL_MAX_POWER_MW: u32 = 60_000;
-pub const MAX_POWER_MW_100W: u32 = 100_000;
 pub const PD_DATA_SOURCE_CAPABILITIES: u8 = 1;
 pub const PD_DATA_REQUEST: u8 = 2;
 pub const PD_CONTROL_ACCEPT: u8 = 3;
@@ -60,9 +58,6 @@ impl FixedPdoSet {
     }
     pub const fn initial() -> Self {
         Self::for_max_current_ma(INITIAL_MAX_CURRENT_MA)
-    }
-    pub const fn len(self) -> usize {
-        self.entries.len()
     }
     pub const fn get(self, index: usize) -> Option<FixedPdo> {
         if index < self.entries.len() {
@@ -144,24 +139,21 @@ pub enum SourceEvent {
     AcceptSent,
     PowerConfigured,
     PowerReady,
-    GetSourceCap,
     SoftReset,
     HardReset,
     Detach,
-    PowerFault,
-    ProtocolFault,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAction {
     EnableVbus5V,
     DisableVbus,
     SendSourceCapabilities,
+    AcceptSoftReset,
     SendAccept,
     SendReject,
     ConfigureOutput { voltage_mv: u16, current_ma: u16 },
     SendPsRdy,
-    SendSoftReset,
-    SendHardReset,
+    HardResetRecovery,
     None,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,11 +196,6 @@ impl SourcePolicy {
                 self.pending_contract = Option::None;
                 DisableVbus
             }
-            (_, SourceEvent::PowerFault | SourceEvent::ProtocolFault) => {
-                self.state = Fault;
-                self.pending_contract = Option::None;
-                DisableVbus
-            }
             (
                 Detached,
                 SourceEvent::Attach {
@@ -238,19 +225,20 @@ impl SourcePolicy {
                 self.state = AdvertiseCapabilities;
                 SendSourceCapabilities
             }
-            (AdvertiseCapabilities, SourceEvent::GetSourceCap)
-            | (WaitRequest, SourceEvent::GetSourceCap)
-            | (Ready, SourceEvent::GetSourceCap) => SendSourceCapabilities,
             (AdvertiseCapabilities, SourceEvent::Request(request))
             | (WaitRequest, SourceEvent::Request(request))
             | (Ready, SourceEvent::Request(request)) => {
-                let Some(pdo) = self.capabilities.get(request.object_position as usize - 1) else {
+                let Some(index) = request.object_position.checked_sub(1) else {
+                    return SendReject;
+                };
+                let Some(pdo) = self.capabilities.get(index as usize) else {
                     return SendReject;
                 };
                 if request.capability_mismatch
                     || request.giveback
                     || request.operating_current_ma == 0
                     || request.operating_current_ma > pdo.max_current_ma
+                    || request.max_operating_current_ma > pdo.max_current_ma
                     || request.max_operating_current_ma < request.operating_current_ma
                 {
                     return SendReject;
@@ -281,12 +269,13 @@ impl SourcePolicy {
             }
             (_, SourceEvent::SoftReset) if !matches!(self.state, Detached | Fault) => {
                 self.state = AdvertiseCapabilities;
-                SendSourceCapabilities
+                self.pending_contract = Option::None;
+                AcceptSoftReset
             }
             (_, SourceEvent::HardReset) if !matches!(self.state, Detached | Fault) => {
                 self.state = Prepare5V;
                 self.pending_contract = Option::None;
-                SendHardReset
+                HardResetRecovery
             }
             _ => None,
         }
@@ -310,8 +299,7 @@ mod tests {
         assert!(
             pdos.entries()
                 .iter()
-                .all(|p| p.voltage_mv as u32 * p.max_current_ma as u32
-                    <= INITIAL_MAX_POWER_MW * 1000)
+                .all(|p| p.voltage_mv as u32 * p.max_current_ma as u32 <= 60_000_000)
         );
     }
     #[test]
@@ -425,7 +413,6 @@ mod tests {
             ]
         );
         assert_eq!(pdos.get(4).unwrap().raw(), 0x0006_41f4);
-        assert!(20000u32 * 5000u32 <= MAX_POWER_MW_100W * 1000);
     }
     #[test]
     fn five_amp_policy_accepts_five_amp_request() {
@@ -451,5 +438,54 @@ mod tests {
                 current_ma: 5000,
             }
         );
+    }
+
+    #[test]
+    fn request_rejects_max_current_above_pdo_and_zero_object_position() {
+        let mut p = SourcePolicy::new();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1000,
+                max_operating_current_ma: 3100,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendReject
+        );
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 0,
+                operating_current_ma: 1000,
+                max_operating_current_ma: 1000,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendReject
+        );
+        assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+    }
+
+    #[test]
+    fn soft_and_hard_reset_require_explicit_recovery_actions() {
+        let mut p = SourcePolicy::new();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::SoftReset),
+            SourceAction::AcceptSoftReset
+        );
+        assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+        assert_eq!(
+            p.handle(SourceEvent::HardReset),
+            SourceAction::HardResetRecovery
+        );
+        assert_eq!(p.state(), SourceState::Prepare5V);
     }
 }

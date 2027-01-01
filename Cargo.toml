@@ -1,7 +1,7 @@
 [workspace]
 members = [".", "crates/isolapurr-firmware-core"]
 default-members = ["."]
-exclude = ["desktop/src-tauri", "tools/isolapurr-host", "vendor/gc9307-async"]
+exclude = ["desktop/src-tauri", "tools/isolapurr-host", "vendor/gc9307-async", "crates/fusb302"]
 
 [package]
 edition = "2024"

@@ -63,36 +63,17 @@ FUSB302BMPX compatibility opt-in: its `SPECREV=0b10` encoding is marked "Do Not
 Use" by the FUSB302B datasheet, so downstream firmware must validate it on its
 target hardware before enabling it.
 
-## Release workflow
+## Vendored crate
 
-Release intent is declared on every pull request with exactly one `type:*`
-label (`major`, `minor`, `patch`, or `none`) and one `channel:*` label (`stable`,
-`beta`, or `dev`). The trusted `Label Gate` snapshots that intent without
-checking out pull request code. After a successful `Rust CI` run on `main`, the
-`Release` workflow creates the `release/<version>` tag and draft GitHub Release,
-then publishes new versions to crates.io through Trusted Publishing (OIDC).
-The crates.io Trusted Publisher entry uses `release.yml` with no environment;
-the workflow itself is restricted to protected `main`.
-
-The first infrastructure merge is a narrow bootstrap: if no trusted
-`Label Gate` run exists yet, `Release` may reconstruct only a `type:none`
-intent from the merged PR and immutable `Cargo.toml` contents. Publishable
-intents always require the signed Label Gate artifact.
-
-`type:none` is an exact no-release change. A maintainer may manually dispatch
-`Release` with a merged source SHA and one `version` value. `major`, `minor`,
-or `patch` selects a semantic bump and must match the PR's `type:*` label; a
-SemVer value must match the source `Cargo.toml`. The workflow verifies signed
-intent and green CI before using the same OIDC publication path, and never
-repeats a crate publication for an existing version.
-The separate `Notify release failure` workflow reports the release unit through
-the shared Telegram notifier; it requires the repository `SHOUTRRR_URL` secret.
+This directory is a patched copy of the `fusb302` crate used by the
+`isolappurr-usb-hub` firmware. It is not published independently; release
+metadata and publishing policy are owned by the parent repository.
 
 ## License
 
 Licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](../../LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](../../LICENSE-MIT))
 
 at your option.

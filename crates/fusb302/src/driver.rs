@@ -238,6 +238,24 @@ where
         })
     }
 
+    /// Select the CC comparator and program its MDAC threshold.
+    ///
+    /// `threshold` is the raw 6-bit MDAC code; for CC measurement each step is
+    /// nominally 42 mV. This clears `MEAS_VBUS` so the comparator follows the
+    /// CC pin selected by [`Self::set_measure_cc`].
+    pub async fn configure_cc_measurement(
+        &mut self,
+        threshold: u8,
+    ) -> Result<(), Error<I2C::Error>> {
+        self.write_register(Register::Measure, threshold & MEASURE_MDAC_MASK)
+            .await
+    }
+
+    /// Read the CC comparator after [`Self::configure_cc_measurement`].
+    pub async fn read_cc_comparator(&mut self) -> Result<bool, Error<I2C::Error>> {
+        Ok(self.read_register(Register::Status0).await? & STATUS0_COMP != 0)
+    }
+
     /// Write all three interrupt-mask registers as one explicit PHY setting.
     pub async fn set_interrupt_masks(
         &mut self,

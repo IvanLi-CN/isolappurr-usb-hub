@@ -20,7 +20,6 @@ pub(crate) const SOURCE_FAULT_NONE: u8 = 0;
 pub(crate) const SOURCE_FAULT_PHY_INIT: u8 = 1;
 pub(crate) const SOURCE_FAULT_CC_SETTLE: u8 = 2;
 pub(crate) const SOURCE_FAULT_EXTERNAL_VBUS: u8 = 3;
-pub(crate) const SOURCE_FAULT_VBUS_GATE: u8 = 4;
 pub(crate) const SOURCE_FAULT_VBUS_INVALID: u8 = 5;
 pub(crate) const SOURCE_FAULT_TRANSMIT: u8 = 6;
 pub(crate) const SOURCE_FAULT_RECEIVE: u8 = 7;
@@ -201,8 +200,12 @@ pub(crate) fn source_rail(millivolts: u16, mode: u8, status: u8) {
     SOURCE_TPS_STATUS.store(status, Ordering::Release);
 }
 
-/// Clear the per-attach fields when a new session starts or the port detaches.
+/// Clear every per-attach field when a new session starts, the port detaches,
+/// or a Hard Reset recovery completes. Cumulative counters (`tx`, `rx`,
+/// `reject`, `restarts`) are intentionally preserved.
 pub(crate) fn source_session_reset() {
+    SOURCE_STAGE.store(SOURCE_STAGE_DETACHED, Ordering::Release);
+    SOURCE_FAULT.store(SOURCE_FAULT_NONE, Ordering::Release);
     SOURCE_CONTRACT_MV.store(0, Ordering::Release);
     SOURCE_CONTRACT_MA.store(0, Ordering::Release);
     SOURCE_REQUEST_MV.store(0, Ordering::Release);
@@ -211,6 +214,24 @@ pub(crate) fn source_session_reset() {
     SOURCE_CC.store(0, Ordering::Release);
     SOURCE_TX_ERROR.store(0, Ordering::Release);
     SOURCE_PHY_STATUS.store(0, Ordering::Release);
+    SOURCE_VBUS_DBG.store(0, Ordering::Release);
+    SOURCE_I2C_ERR.store(0, Ordering::Release);
+    SOURCE_TPS_DIAG.store(0, Ordering::Release);
+    SOURCE_U17_DIAG.store(0, Ordering::Release);
+    SOURCE_RAIL_MV.store(0, Ordering::Release);
+    SOURCE_TPS_MODE.store(0, Ordering::Release);
+    SOURCE_TPS_STATUS.store(0, Ordering::Release);
+    SOURCE_TPS_PROBE_BEFORE.store(0, Ordering::Release);
+    SOURCE_TPS_PROBE_AFTER.store(0, Ordering::Release);
+    SOURCE_MAX_CURRENT_MA.store(3000, Ordering::Release);
+    SOURCE_CABLE_CURRENT_MA.store(0, Ordering::Release);
+    SOURCE_CABLE_PLUGS.store(0, Ordering::Release);
+    SOURCE_CABLE_VDO1.store(0, Ordering::Release);
+    SOURCE_CABLE_VDO2.store(0, Ordering::Release);
+    SOURCE_CABLE_ATTEMPTS.store(0, Ordering::Release);
+    SOURCE_CABLE_RX.store(0, Ordering::Release);
+    SOURCE_CABLE_LAST_HDR.store(0, Ordering::Release);
+    SOURCE_CABLE_VCONN.store(0, Ordering::Release);
 }
 
 const fn source_stage_name(stage: u8) -> &'static str {
@@ -241,7 +262,6 @@ const fn source_fault_name(fault: u8) -> &'static str {
         SOURCE_FAULT_PHY_INIT => "phy_init",
         SOURCE_FAULT_CC_SETTLE => "cc_settle",
         SOURCE_FAULT_EXTERNAL_VBUS => "external_vbus",
-        SOURCE_FAULT_VBUS_GATE => "vbus_gate",
         SOURCE_FAULT_VBUS_INVALID => "vbus_invalid",
         SOURCE_FAULT_TRANSMIT => "transmit",
         SOURCE_FAULT_RECEIVE => "receive",

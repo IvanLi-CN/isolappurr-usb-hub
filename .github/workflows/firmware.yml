@@ -39,7 +39,7 @@ jobs:
 
           git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
           changed="$(git diff --name-only "origin/${{ github.base_ref }}"...HEAD -- \
-            .cargo crates/isolapurr-firmware-core ld scripts src tools vendor \
+            .cargo crates/isolapurr-firmware-core crates/fusb302 ld scripts src tools vendor \
             build.rs Cargo.toml Cargo.lock)"
           if [ -n "$changed" ]; then
             echo "run_build=true" >> "$GITHUB_OUTPUT"

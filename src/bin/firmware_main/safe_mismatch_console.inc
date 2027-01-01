@@ -114,8 +114,10 @@ async fn safe_mismatch_console(
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_role_control(),
                     isolapurr_usb_hub::pd_i2c::usbpd_adapter::pd_rx_detect(),
                 );
-                let _ = write!(response, ",\"pdSource\":");
-                let _ = write_source_pd_json(&mut response);
+                if matched {
+                    let _ = write!(response, ",\"pdSource\":");
+                    let _ = write_source_pd_json(&mut response);
+                }
                 response.push_str("}}}");
                 let _ = usb.write_all(response.as_bytes()).await;
                 let _ = usb.write_all(b"\n").await;
