@@ -4,7 +4,7 @@
 
 ## Current Status
 
-- Implementation: 网表与 Gerber 制造文件已保存在本版目录；`tps-husb` Fixed Source runtime 已接入 I2C1 上的 U11 FUSB302、I2C0 上的 TPS55288/GPIO36/37，并完成 Source toggle、CC 方向识别、VBUS 安全检查、Source_Capabilities 广播、Accept/PS_RDY 和 TPS55288 电压转换。LoadLynx 可完成 5/9/12/15/20 V Fixed PDO 识别与合同建立，并在约 100 mA 负载下保持稳定；PPS 与超过首阶段能力的 5 A / 100 W 仍属于后续能力交付。
+- Implementation: 网表与 Gerber 制造文件已保存在本版目录；`tps-husb` Fixed Source runtime 已接入 I2C1 上的 U11 FUSB302、I2C0 上的 TPS55288/GPIO36/37，并完成 Source toggle、CC 方向识别、VBUS 安全检查、SOP' 线缆发现、Source_Capabilities 广播、Accept/PS_RDY 和 TPS55288 电压转换。LoadLynx 可完成 5/9/12/15/20 V Fixed PDO 识别与合同建立；6 A 线缆被识别为 5 A 后 PDO 上限为 5 A，5 V / 5 A 实际负载已测。PPS、输入功率预算门控、板级热/电气资格和 20 V / 5 A 满载 100 W 仍属于后续能力交付。
 - Lifecycle: active
 - Catalog note: 独立新增版本，不替代 `tps-fusb` 或 `tps-sw`。
 
@@ -15,8 +15,8 @@
 - `REQ-HUSB-003`: `docs/tps-husb-input-power-path-selection.md` 记录 DC/USB 拓扑和 `DC_CE` 极性。
 - `REQ-HUSB-004`: `docs/mcu-resource-allocation-tps-husb.md` 与 `docs/netlist/tps-husb-checklist.md` 记录 RN4 默认态和 GPIO/I2C 归属。
 - `REQ-HUSB-005`: `hardware/tps-husb/manufacturing/2026-09-30/` 保存网表与 Gerber ZIP 原始字节；`MANIFEST.md` 记录 SHA-256、来源关系和导出物边界。
-- `REQ-HUSB-006`: 规格已冻结为输出 Fixed PDO 5/9/12/15/20 V，首阶段上限为 3 A / 60 W；`pd_source` 核心策略和 `tps-husb` Source runtime 已形成代码闭环，并已通过 LoadLynx 的 Fixed PDO 与负载验证；仍需协议分析仪和板级故障验证。
-- `REQ-HUSB-007`: 最终目标已冻结为 Fixed + PPS Source；PPS 范围、100 W 总功率边界、5 A 线缆身份、输入预算、板级资格、PS_RDY 成功边界和保守回退规则见 `SPEC.md`。PPS 及 5 A / 100 W 功率路径当前仍未实现或验证。
+- `REQ-HUSB-006`: 规格已冻结为输出 Fixed PDO 5/9/12/15/20 V；`pd_source` 核心策略和 `tps-husb` Source runtime 已形成代码闭环，并通过 LoadLynx 的 3 A 与 5 A Fixed PDO 合同验证；未发现 5 A 线缆时回退 3 A，输入预算与板级资格门控仍未实现。
+- `REQ-HUSB-007`: 最终目标已冻结为 Fixed + PPS Source；5 A 线缆身份发现已实现（SOP' Discover Identity + VCONN + Cable VDO 5 A 判定），PPS、输入预算门控、板级资格、20 V / 5 A 满载 100 W 与协议分析仪验证仍未完成。
 
 ## Output Stage Preconditions
 
@@ -49,6 +49,9 @@
 - **合同电压窗口**：发送 PS_RDY 前要求 VBUS 同时高于目标电压的约 95% 下限并低于约 105% 上限；降压转换（如 20 V → 5 V）先把 TPS55288 切到 FPWM 使其吸收输出电容电荷，VBUS 进入目标窗口后再恢复 PFM 并发送 PS_RDY，避免无负载时 VBUS 长时间停留在旧电压。
 - **Source_Capabilities 重发**：只在 Advertise/WaitRequest 阶段周期性重发；进入 Ready 后不再主动重发，避免 Sink 反复重新 Request 造成合同循环。
 - **LoadLynx 实测**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 各 3 A 的 `fixed_pdos`；逐个请求 pos 2..5 均建立对应合同（9/12/15/20 V，1000 mA），约 100 mA 负载下电压分别约 9.04/12.05/15.02/20.03 V；20 V → 5 V 无负载降压可回到 5 V 窗口并恢复 5 V 合同；全程 Source `fault=none`、`restarts=0`。
+- **5 A 线缆发现**：附着后在非 Rd 的 CC 上开启 VCONN，向 SOP' 发送 SVID `0xFF00` 的 Structured VDM Discover Identity；当前 6 A 线缆的 SOP' 返回 Cable VDO `0x00080050`（Vbus Current Handling Capability = 5 A）。未发现 SOP'' 响应时按 PD 一致性测试 `TD.PD.SRC3.E22` 的 SOP' 判定接受 5 A；若 SOP'' 有响应则要求其也报告 5 A，否则回退 3 A。线缆未响应时回退 3 A。
+- **5 A 合同与负载**：LoadLynx `/api/v1/pd` 返回 5/9/12/15/20 V 各 `max_ma=5000`；逐个请求 pos 2..5 的 5 A 合同均建立（`contract_ma=5000`）。5 V / 5 A 合同下将输入临时设为 12 V / 3 A（默认输入 9 V PPS 1 A 只有 9 W，无法支撑 5 A 输出），LoadLynx CC 目标 5 A 时两通道合计约 5 A，LoadLynx 端电压约 4.27 V，Source 保持 `contract_ready`、`fault=none`、`restarts=0`；测试后已恢复输入自动策略、LoadLynx 5 V / 500 mA 合同并关闭负载。
+- **输入预算缺口**：当前 5 A 广告只依据线缆发现，尚未按输入合同功率裁剪 PDO；默认 9 V PPS 1 A 输入不能维持 5 A 输出，输入源最高仅 20 V / 3 A（60 W），因此 20 V / 5 A 满载 100 W 未测。
 
 ## Verification Commands
 
@@ -75,9 +78,9 @@
 
 - 尚未保存可编辑 PCB 源文件、BOM 或贴装文件；Gerber 是制造导出物。
 - 独立固件 profile、冷启动、双输入、10 A 热设计、30 V 极限及更高功率的 USB-PD 合同仍未由本次材料证明。
-- USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、合同建立和约 100 mA 负载验证；尚未用协议分析仪核对全部 PD 时序，也未验证更高电流、热设计、线缆身份识别和 5 A / 100 W 路径。
+- USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、3 A/5 A 合同建立、5 A 线缆发现和 5 V / 5 A 负载验证；尚未用协议分析仪核对全部 PD 时序，也未验证 20 V / 5 A 满载 100 W、输入预算门控和板级热/电气资格。
 - LoadLynx 的已发布 `loadlynx pd set` CLI 要求 USB/devd transport，而当前保存设备只有 LAN transport；本次通过 LoadLynx 的 HTTP/Web PD 设置接口切换 PDO，不将该方式视为已发布 CLI 能力。
-- PPS Source 与 5 A / 100 W 目标仍未实现或验证。
+- PPS Source 与完整 5 A / 100 W 交付仍未实现或验证。
 
 ## Related Changes
 

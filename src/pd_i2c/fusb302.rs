@@ -82,11 +82,13 @@ where
     settle_cc(device, false).await
 }
 
-/// Configure the U11 FUSB302 as the PD2 source PHY advertising 3 A.
+/// Configure the U11 FUSB302 as the PD2 source PHY.
 ///
 /// The Type-C Rp current must match the advertised PDO current: an
-/// `RpDefault` (900 mA) advertisement contradicts the 3 A Source capabilities
-/// and a sink without PD would limit itself to 900 mA.
+/// `RpDefault` (900 mA) advertisement contradicts the 3 A/5 A Source
+/// capabilities and a sink without PD would limit itself to 900 mA.
+/// SOP' and SOP'' reception stay enabled so cable-plug discovery can run
+/// before advertising 5 A.
 pub async fn configure_source<I2C>(
     device: &mut Fusb302<I2C>,
 ) -> Result<(), FusbSetupError<I2C::Error>>
@@ -107,7 +109,7 @@ where
             // next periodic Source_Capabilities attempt from being submitted.
             auto_soft_reset: false,
             auto_hard_reset: false,
-            receive_sop: ReceiveSopMask::NONE,
+            receive_sop: ReceiveSopMask::SOP_PRIME | ReceiveSopMask::SOP_DOUBLE_PRIME,
         })
         .await?;
     // The datasheet requires the default host current during autonomous

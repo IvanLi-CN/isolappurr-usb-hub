@@ -46,7 +46,7 @@ async fn source_session(
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
         decode_request, source_header, FixedPdoSet, SourceAction, SourceEvent, SourcePolicy,
-        SourceState,
+        SourceState, MAX_CURRENT_MA_5A,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
     };
@@ -94,23 +94,14 @@ async fn source_session(
         source_regs(u32::from_be_bytes(a), u32::from_be_bytes(b));
     }
 
-    async fn send<I2C>(
+    async fn send_packet<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
-        message_type: u8,
-        message_id: u8,
-        payload: &[u8],
+        packet: &fusb302::PdPacket,
     ) -> Result<(), fusb302::Error<I2C::Error>>
     where
         I2C: embedded_hal_async::i2c::I2c,
     {
-        let data_objects = (payload.len() / 4) as u8;
-        let packet = fusb302::PdPacket::new(
-            fusb302::SopType::Sop,
-            source_header(message_type, message_id, data_objects),
-            payload,
-        )
-        .map_err(|_| fusb302::Error::Receive(fusb302::ReceiveError::InvalidSopToken(0)))?;
-        if let Err(error) = phy.transmit(&packet).await {
+        if let Err(error) = phy.transmit(packet).await {
             if matches!(error, fusb302::Error::TransmitFifoBusy) {
                 let _ = phy.flush_fifos().await;
             }
@@ -148,6 +139,147 @@ async fn source_session(
         source_tx_error(2);
         let _ = phy.flush_fifos().await;
         Err(fusb302::Error::TransmitFifoBusy)
+    }
+
+    async fn send<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        message_type: u8,
+        message_id: u8,
+        payload: &[u8],
+    ) -> Result<(), fusb302::Error<I2C::Error>>
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        let data_objects = (payload.len() / 4) as u8;
+        let packet = fusb302::PdPacket::new(
+            fusb302::SopType::Sop,
+            source_header(message_type, message_id, data_objects),
+            payload,
+        )
+        .map_err(|_| fusb302::Error::Receive(fusb302::ReceiveError::InvalidSopToken(0)))?;
+        send_packet(phy, &packet).await
+    }
+
+    /// PD2 header for a Cable Plug message (SOP'/SOP''): the power-role and
+    /// data-role bits are the cable-plug indicator and stay clear.
+    const fn cable_header(message_type: u8, message_id: u8, data_objects: u8) -> u16 {
+        (message_type as u16 & 0x1f)
+            | (1 << 6)
+            | ((message_id as u16 & 0x7) << 9)
+            | ((data_objects as u16 & 0x7) << 12)
+    }
+
+    /// Discover the cable plug over SOP' and, when present, the far-end plug
+    /// over SOP''. 5 A requires the SOP' Cable VDO to advertise 5 A and any
+    /// responding SOP'' plug to agree; anything else falls back to 3 A.
+    async fn discover_cable<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        active_cc: fusb302::CcPin,
+    ) -> (u16, u8, u32, u32)
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        let vconn_cc = match active_cc {
+            fusb302::CcPin::Cc1 => fusb302::CcPin::Cc2,
+            fusb302::CcPin::Cc2 => fusb302::CcPin::Cc1,
+        };
+        if phy.set_vconn(Some(vconn_cc)).await.is_err() {
+            source_cable_vconn(false);
+            return (0, 0, 0, 0);
+        }
+        source_cable_vconn(true);
+        // Give the cable e-marker time to power up from VCONN.
+        Timer::after_millis(20).await;
+
+        let mut message_id = 0u8;
+        let mut plugs = 0u8;
+        let mut vdo1 = 0u32;
+        let mut vdo2 = 0u32;
+        for (index, sop) in [fusb302::SopType::SopPrime, fusb302::SopType::SopDoublePrime]
+            .into_iter()
+            .enumerate()
+        {
+            let mut cable_vdo = 0u32;
+            let mut found = false;
+            for _ in 0..3 {
+                // SVID 0xFF00 (USB PD), structured VDM, SVDM version 1.0,
+                // object position 0, command type REQ (0), command Discover
+                // Identity (1).
+                let vdm_header = 0xff00_8001u32;
+                let payload = vdm_header.to_le_bytes();
+                let Ok(packet) = fusb302::PdPacket::new(
+                    sop,
+                    cable_header(15, message_id, 1),
+                    &payload,
+                ) else {
+                    break;
+                };
+                source_cable_attempt();
+                if send_packet(phy, &packet).await.is_err() {
+                    break;
+                }
+                message_id = (message_id + 1) & 7;
+                let mut response = None;
+                for _ in 0..50 {
+                    match phy.receive().await {
+                        Ok(Some(packet)) => {
+                            if packet.sop() != fusb302::SopType::Sop {
+                                source_cable_rx(packet.header());
+                            }
+                            if packet.sop() == sop {
+                                let header = packet.header();
+                                if (header & 0x1f) == 15 {
+                                    let payload = packet.payload();
+                                    if payload.len() >= 4 {
+                                        let vdm = u32::from_le_bytes([
+                                            payload[0], payload[1], payload[2], payload[3],
+                                        ]);
+                                        let command = vdm & 0x3f;
+                                        let command_type = (vdm >> 6) & 0x3;
+                                        if (vdm >> 16) == 0xff00
+                                        && command == 1
+                                        && command_type == 1
+                                        {
+                                            response = Some(packet);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(None) => Timer::after_millis(1).await,
+                        Err(_) => break,
+                    }
+                }
+                let Some(response) = response else { continue };
+                let payload = response.payload();
+                if payload.len() >= 20 {
+                    cable_vdo = u32::from_le_bytes([
+                        payload[16], payload[17], payload[18], payload[19],
+                    ]);
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                plugs |= 1 << index;
+                if index == 0 {
+                    vdo1 = cable_vdo;
+                } else {
+                    vdo2 = cable_vdo;
+                }
+            }
+        }
+        let sop_prime_5a = (plugs & 0b01) != 0 && ((vdo1 >> 5) & 0x3) == 2;
+        let sop_double_ok = (plugs & 0b10) == 0 || ((vdo2 >> 5) & 0x3) == 2;
+        let current_ma = if sop_prime_5a && sop_double_ok {
+            MAX_CURRENT_MA_5A
+        } else if plugs != 0 {
+            3_000
+        } else {
+            0
+        };
+        (current_ma, plugs, vdo1, vdo2)
     }
 
     /// Sample the VBUS comparator and restore the settled CC route.
@@ -342,7 +474,8 @@ async fn source_session(
     let mut policy = SourcePolicy::new();
     let mut message_id = 0u8;
     let mut current_contract_mv = 5_000u16;
-    let capabilities = FixedPdoSet::initial().encode();
+    let mut max_current_ma = 3_000u16;
+    let mut capabilities = FixedPdoSet::initial().encode();
 
     loop {
         let toggle = match phy.take_toggle_result().await {
@@ -430,6 +563,18 @@ async fn source_session(
         }
         capture_regs(&mut phy).await;
         source_stage(SOURCE_STAGE_CC_SETTLED);
+        // Discover the e-marker cable before advertising 5 A. Without a
+        // confirmed 5 A cable the Source stays at the safe 3 A limit.
+        let (cable_current_ma, plugs, vdo1, vdo2) = discover_cable(&mut phy, active_cc).await;
+        source_cable(cable_current_ma, plugs, vdo1, vdo2);
+        max_current_ma = if cable_current_ma >= MAX_CURRENT_MA_5A {
+            MAX_CURRENT_MA_5A
+        } else {
+            3_000
+        };
+        source_max_current(max_current_ma);
+        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
+        capabilities = policy.capabilities().encode();
         let external_vbus = vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await;
         if !matches!(policy.handle(SourceEvent::Attach { external_vbus }), SourceAction::EnableVbus5V) {
             source_fault(SOURCE_FAULT_EXTERNAL_VBUS);
@@ -522,6 +667,12 @@ async fn source_session(
                     if status.status0 & (1 << 7) == 0 {
                         source_fault(SOURCE_FAULT_DETACH);
                         let _ = policy.handle(SourceEvent::Detach);
+                        let _ = phy.set_vconn(None).await;
+                        max_current_ma = 3_000;
+                        source_max_current(max_current_ma);
+                        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
+                        capabilities = policy.capabilities().encode();
+                        message_id = 0;
                         current_contract_mv = 5_000;
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         if phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err() {
@@ -534,7 +685,8 @@ async fn source_session(
                         source_fault(SOURCE_FAULT_HARD_RESET);
                         let _ = policy.handle(SourceEvent::HardReset);
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        policy = SourcePolicy::new();
+                        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
+                        capabilities = policy.capabilities().encode();
                         message_id = 0;
                         current_contract_mv = 5_000;
                         source_session_reset();
@@ -572,6 +724,9 @@ async fn source_session(
                     return;
                 }
             };
+            if packet.sop() != fusb302::SopType::Sop {
+                continue;
+            }
             idle_ms = 0;
             let header = packet.header();
             let message_type = (header & 0x1f) as u8;
@@ -635,7 +790,14 @@ async fn source_session(
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
                     }
-                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
+                    // Give the TPS55288 current limit 10% headroom above the
+                    // negotiated current so a sink drawing its full contract
+                    // current does not sit on the current-limit threshold.
+                    let ilim_ma = contract
+                        .max_current_ma
+                        .saturating_add(contract.max_current_ma / 10)
+                        .min(6_350);
+                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: ilim_ma }).await {
                         source_fault(source_setpoint_fault(&error));
 
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;

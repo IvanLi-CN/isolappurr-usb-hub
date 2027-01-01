@@ -26,8 +26,9 @@
 ## 本仓库当前状态
 
 - `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP 和 Source toggle；toggle 阶段使用默认 Rp 以避免 e-marker 线缆的 Ra 被误判为 Rd，附着确认 Rd 后再切到 3 A Rp。`tps-husb` 的 `husb_source_runtime.inc` 已接入该 PHY、Fixed Source policy、TPS55288 和 VBUS gate。
-- `crates/isolapurr-firmware-core/src/pd_source.rs` 提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；`tps-husb` 已通过 LoadLynx 完成 5/9/12/15/20 V Fixed PDO 识别与合同验证，PPS 仍需后续 PR 实现。
-- `tps-husb` 的近期交付范围已确定为 Fixed PDO 5 V、9 V、12 V、15 V、20 V，首阶段限制为最高 3 A / 60 W。
+- `crates/isolapurr-firmware-core/src/pd_source.rs` 提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；`tps-husb` 已通过 LoadLynx 完成 5/9/12/15/20 V Fixed PDO 识别、3 A/5 A 合同和 5 V / 5 A 负载验证，PPS 仍需后续 PR 实现。
+- `tps-husb` 的近期交付范围已确定为 Fixed PDO 5 V、9 V、12 V、15 V、20 V；未识别到 5 A 线缆时回退 3 A / 60 W，识别到 5 A 线缆后 PDO 可广告 5 A。
+- 当前已实现 SOP' `Discover Identity`（SVID `0xFF00`）与 VCONN 线缆发现，并依据 Cable VDO 的 5 A 位决定 3 A/5 A 上限；默认 9 V PPS 1 A 输入无法支撑 5 A 输出，输入功率预算裁剪与板级热/电气资格门控尚未实现。
 - 产品最终目标是 Fixed + PPS Source：Fixed 保持上述五个主要档位；PPS 支持 3.3–21 V、20 mV 步进，电流以 50 mA 步进，单次请求不超过 5 A 和 100 W。超过首阶段 3 A / 60 W 的广告必须通过 5 A 线缆身份、可信输入功率预算、TPS55288 工作点、已资格验证的板级热/电气范围和无故障状态的正向检查；任一条件未知或不满足时限制为不超过 3 A / 60 W，且不广告超过该预算的 PPS APDO。PPS 仍是最终必须完成的能力，不因回退广告而免除实现和互操作验收。
 
 ## FUSB302B PD 3.0/PPS 证据边界
@@ -39,12 +40,12 @@
 ## Source 实现验收边界
 
 1. U11 只在匹配的 `tps-husb` profile 且输出电源处于安全态后初始化。
-2. Source policy 广告 5 V、9 V、12 V、15 V、20 V Fixed PDO，并按首阶段 3 A / 60 W 预算和实时输入功率裁剪电流。
+2. Source policy 广告 5 V、9 V、12 V、15 V、20 V Fixed PDO，并按线缆能力、输入功率预算和板级资格裁剪电流；当前实现已按线缆能力在 3 A/5 A 间切换，输入预算和板级资格门控仍待补齐。
 3. 每次 Request 必须经过 PDO/APDO、线缆能力、可信输入预算、TPS55288 工作点、热资格和保护状态校验。
 4. 只有 TPS55288 输出稳定且 VBUS gate 状态正确时才能发送 `PS_RDY`。
 5. detach、Hard Reset 恢复失败、超时、外部 VBUS、TPS fault、过流或 VBUS 异常必须关闭 GPIO36 VBUS gate 并保持 GPIO37 TPS disabled；正常 Hard Reset 必须先执行 USB-PD 定义的 VBUS 恢复和重新协商流程，只有恢复失败或检测到实际故障才进入关断故障态。
 6. 后续 PPS 实现必须增加 3.3–21 V APDO、20 mV 电压步进、50 mA 电流步进、PPS Request、动态 TPS 电压调整、PS_RDY、keep-alive 和重协商测试。
-7. 最终 5 A / 100 W 只能在 5 A 线缆能力、可信输入预算、TPS55288 工作点、已验证的热/电气范围和无故障状态全部满足时广告；任一检查缺失或失败时限制广告为 3 A / 60 W 以内，但不得将该回退视为免除 PPS 实现验收。
+7. 最终 5 A / 100 W 只能在 5 A 线缆能力、可信输入预算、TPS55288 工作点、已验证的热/电气范围和无故障状态全部满足时广告；任一检查缺失或失败时限制广告为 3 A / 60 W 以内，但不得将该回退视为免除 PPS 实现验收。当前已完成 5 A 线缆能力检查；输入预算与板级资格门控补齐前，不得将 5 A / 100 W 视为完整交付。
 
 ## 参考
 

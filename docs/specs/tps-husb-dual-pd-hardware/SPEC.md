@@ -50,9 +50,9 @@
 ### REQ-HUSB-006
 
 - USB-C 输出 Source policy MUST support the Fixed PDO voltages 5 V, 9 V, 12 V, 15 V, and 20 V.
-- The initial Fixed delivery MUST advertise no more than 3 A per PDO and no more than 60 W total; each PDO current MUST be rounded down to a 10 mA step and bounded by `min(3 A, floor(60 W / voltage to 10 mA), available current under AvailableInputPower)`.
+- The conservative Fixed fallback MUST advertise no more than 3 A per PDO and no more than 60 W total; each PDO current MUST be rounded down to a 10 mA step and bounded by `min(3 A, floor(60 W / voltage to 10 mA), available current under AvailableInputPower)`. A 5 A Fixed advertisement MUST satisfy the final-product eligibility gates in `REQ-HUSB-007`.
 - The Source policy MUST validate every Request against the advertised PDO set, cable current capability, AvailableInputPower, TPS55288 operating limits, and protection state; it MUST configure and verify the requested rail before asserting `PS_RDY`.
-- The 3 A / 60 W initial envelope MUST only be advertised to the extent that a known input-power budget and a board-qualified electrical/thermal profile permit it. When either is unknown, the firmware MUST use a board-qualified conservative fallback; if no such profile exists, it MUST keep the VBUS gate and TPS output disabled and MUST NOT advertise Source capabilities.
+- The 3 A / 60 W fallback envelope MUST only be advertised to the extent that a known input-power budget and a board-qualified electrical/thermal profile permit it. When either is unknown, the firmware MUST use a board-qualified conservative fallback; if no such profile exists, it MUST keep the VBUS gate and TPS output disabled and MUST NOT advertise Source capabilities.
 - The Source policy MUST execute the USB-PD Hard Reset power-recovery sequence, including the required VBUS transition and re-advertisement. A completed Hard Reset MUST recover to a safe 5 V contract path; recovery failure or a power fault MUST disable the VBUS gate and TPS output and remain faulted.
 - Detach, timeout, external VBUS, regulator fault, over-current, or out-of-range VBUS MUST leave the VBUS gate and TPS output disabled.
 

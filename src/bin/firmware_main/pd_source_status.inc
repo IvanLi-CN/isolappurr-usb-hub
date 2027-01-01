@@ -56,6 +56,15 @@ static SOURCE_RX_H0: AtomicU32 = AtomicU32::new(0);
 static SOURCE_RX_H1: AtomicU32 = AtomicU32::new(0);
 static SOURCE_TX_H0: AtomicU32 = AtomicU32::new(0);
 static SOURCE_TX_H1: AtomicU32 = AtomicU32::new(0);
+static SOURCE_MAX_CURRENT_MA: AtomicU16 = AtomicU16::new(3000);
+static SOURCE_CABLE_CURRENT_MA: AtomicU16 = AtomicU16::new(0);
+static SOURCE_CABLE_PLUGS: AtomicU8 = AtomicU8::new(0);
+static SOURCE_CABLE_VDO1: AtomicU32 = AtomicU32::new(0);
+static SOURCE_CABLE_VDO2: AtomicU32 = AtomicU32::new(0);
+static SOURCE_CABLE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+static SOURCE_CABLE_RX: AtomicU32 = AtomicU32::new(0);
+static SOURCE_CABLE_LAST_HDR: AtomicU32 = AtomicU32::new(0);
+static SOURCE_CABLE_VCONN: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn source_stage(stage: u8) {
     SOURCE_STAGE.store(stage, Ordering::Release);
@@ -114,6 +123,30 @@ pub(crate) fn source_rx_header(header: u16) {
 pub(crate) fn source_tx_header(header: u16) {
     SOURCE_TX_H1.store(SOURCE_TX_H0.load(Ordering::Relaxed), Ordering::Relaxed);
     SOURCE_TX_H0.store(u32::from(header), Ordering::Release);
+}
+
+pub(crate) fn source_max_current(ma: u16) {
+    SOURCE_MAX_CURRENT_MA.store(ma, Ordering::Release);
+}
+
+pub(crate) fn source_cable(current_ma: u16, plugs: u8, vdo1: u32, vdo2: u32) {
+    SOURCE_CABLE_CURRENT_MA.store(current_ma, Ordering::Release);
+    SOURCE_CABLE_PLUGS.store(plugs, Ordering::Release);
+    SOURCE_CABLE_VDO1.store(vdo1, Ordering::Release);
+    SOURCE_CABLE_VDO2.store(vdo2, Ordering::Release);
+}
+
+pub(crate) fn source_cable_attempt() {
+    SOURCE_CABLE_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(crate) fn source_cable_rx(header: u16) {
+    SOURCE_CABLE_RX.fetch_add(1, Ordering::AcqRel);
+    SOURCE_CABLE_LAST_HDR.store(u32::from(header), Ordering::Release);
+}
+
+pub(crate) fn source_cable_vconn(ok: bool) {
+    SOURCE_CABLE_VCONN.store(u8::from(ok), Ordering::Release);
 }
 
 pub(crate) fn source_reject() {
@@ -203,22 +236,30 @@ const fn source_fault_name(fault: u8) -> &'static str {
 
 /// Write the output-PD snapshot as one JSON object.
 ///
-/// The advertised PDO list is the compiled Fixed set rather than a recorded
-/// value: it is a constant of this firmware, and repeating it here keeps the
-/// reader from having to derive the advertisement from code.
+/// The advertised PDO list is derived from the discovered cable current so it
+/// always matches the Source_Capabilities sent on the wire.
 pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fmt::Result {
     use isolapurr_firmware_core::pd_source::FixedPdoSet;
     let stage = SOURCE_STAGE.load(Ordering::Acquire);
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"phyStatus\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"phyStatus\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
         fault,
         SOURCE_CC.load(Ordering::Acquire),
         SOURCE_ADVERTISED.load(Ordering::Acquire),
+        SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire),
+        SOURCE_CABLE_CURRENT_MA.load(Ordering::Acquire),
+        SOURCE_CABLE_PLUGS.load(Ordering::Acquire),
+        SOURCE_CABLE_VDO1.load(Ordering::Acquire),
+        SOURCE_CABLE_VDO2.load(Ordering::Acquire),
+        SOURCE_CABLE_ATTEMPTS.load(Ordering::Acquire),
+        SOURCE_CABLE_RX.load(Ordering::Acquire),
+        SOURCE_CABLE_LAST_HDR.load(Ordering::Acquire),
+        SOURCE_CABLE_VCONN.load(Ordering::Acquire),
         SOURCE_CONTRACT_MV.load(Ordering::Acquire),
         SOURCE_CONTRACT_MA.load(Ordering::Acquire),
         SOURCE_REQUEST_MV.load(Ordering::Acquire),
@@ -241,7 +282,8 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_TPS_MODE.load(Ordering::Acquire),
         SOURCE_TPS_STATUS.load(Ordering::Acquire),
     )?;
-    for (index, pdo) in FixedPdoSet::initial().entries().iter().enumerate() {
+    let pdos = FixedPdoSet::for_max_current_ma(SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire));
+    for (index, pdo) in pdos.entries().iter().enumerate() {
         if index > 0 {
             out.write_str(",")?;
         }

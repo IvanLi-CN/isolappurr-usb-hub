@@ -2,7 +2,9 @@
 
 pub const FIXED_PDO_VOLTAGES_MV: [u16; 5] = [5_000, 9_000, 12_000, 15_000, 20_000];
 pub const INITIAL_MAX_CURRENT_MA: u16 = 3_000;
+pub const MAX_CURRENT_MA_5A: u16 = 5_000;
 pub const INITIAL_MAX_POWER_MW: u32 = 60_000;
+pub const MAX_POWER_MW_100W: u32 = 100_000;
 pub const PD_DATA_SOURCE_CAPABILITIES: u8 = 1;
 pub const PD_DATA_REQUEST: u8 = 2;
 pub const PD_CONTROL_ACCEPT: u8 = 3;
@@ -36,16 +38,17 @@ pub struct FixedPdoSet {
     entries: [FixedPdo; 5],
 }
 impl FixedPdoSet {
-    pub const fn initial() -> Self {
+    pub const fn for_max_current_ma(max_current_ma: u16) -> Self {
+        let max_power_mw = max_current_ma as u32 * 20;
         let mut entries = [FixedPdo::new(0, 0); 5];
         let mut index = 0;
         while index < FIXED_PDO_VOLTAGES_MV.len() {
             let voltage_mv = FIXED_PDO_VOLTAGES_MV[index];
-            let power_limited_ma = (INITIAL_MAX_POWER_MW * 1_000 / voltage_mv as u32) as u16;
-            let current_ma = if power_limited_ma < INITIAL_MAX_CURRENT_MA {
+            let power_limited_ma = (max_power_mw * 1_000 / voltage_mv as u32) as u16;
+            let current_ma = if power_limited_ma < max_current_ma {
                 power_limited_ma
             } else {
-                INITIAL_MAX_CURRENT_MA
+                max_current_ma
             };
             entries[index] = FixedPdo::new(
                 voltage_mv,
@@ -54,6 +57,9 @@ impl FixedPdoSet {
             index += 1;
         }
         Self { entries }
+    }
+    pub const fn initial() -> Self {
+        Self::for_max_current_ma(INITIAL_MAX_CURRENT_MA)
     }
     pub const fn len(self) -> usize {
         self.entries.len()
@@ -171,9 +177,12 @@ impl Default for SourcePolicy {
 }
 impl SourcePolicy {
     pub const fn new() -> Self {
+        Self::new_with_max_current_ma(INITIAL_MAX_CURRENT_MA)
+    }
+    pub const fn new_with_max_current_ma(max_current_ma: u16) -> Self {
         Self {
             state: SourceState::Detached,
-            capabilities: FixedPdoSet::initial(),
+            capabilities: FixedPdoSet::for_max_current_ma(max_current_ma),
             pending_contract: Option::None,
         }
     }
@@ -401,5 +410,46 @@ mod tests {
             SourceAction::SendReject
         );
         assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+    }
+    #[test]
+    fn five_amp_cable_capabilities_cover_100w() {
+        let pdos = FixedPdoSet::for_max_current_ma(MAX_CURRENT_MA_5A);
+        assert_eq!(
+            pdos.entries(),
+            [
+                FixedPdo::new(5000, 5000),
+                FixedPdo::new(9000, 5000),
+                FixedPdo::new(12000, 5000),
+                FixedPdo::new(15000, 5000),
+                FixedPdo::new(20000, 5000),
+            ]
+        );
+        assert_eq!(pdos.get(4).unwrap().raw(), 0x0006_41f4);
+        assert!(20000u32 * 5000u32 <= MAX_POWER_MW_100W * 1000);
+    }
+    #[test]
+    fn five_amp_policy_accepts_five_amp_request() {
+        let mut p = SourcePolicy::new_with_max_current_ma(MAX_CURRENT_MA_5A);
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 5,
+                operating_current_ma: 5000,
+                max_operating_current_ma: 5000,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendAccept
+        );
+        assert_eq!(
+            p.handle(SourceEvent::AcceptSent),
+            SourceAction::ConfigureOutput {
+                voltage_mv: 20000,
+                current_ma: 5000,
+            }
+        );
     }
 }
