@@ -46,16 +46,52 @@ async fn source_session(
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
         decode_request, source_header, FixedPdoSet, SourceAction, SourceEvent, SourcePolicy,
+        SourceState,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
     };
-    use isolapurr_usb_hub::pd_i2c::tps55288::{apply_setpoint, stop_output_and_enable_discharge, TpsApplyState};
+    use isolapurr_usb_hub::pd_i2c::tps55288::{
+        apply_light_load_mode, apply_setpoint, stop_output_and_enable_discharge, TpsApplyState,
+    };
+    use isolapurr_usb_hub::power_config::LightLoadMode;
 
     fn source_setpoint_fault<E>(error: &tps55288::Error<E>) -> u8 {
         match error {
             tps55288::Error::I2c(_) => SOURCE_FAULT_SETPOINT_I2C,
             _ => SOURCE_FAULT_SETPOINT_RANGE,
         }
+    }
+
+    async fn capture_regs<I2C>(phy: &mut fusb302::Fusb302<I2C>)
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        use fusb302::Register;
+        let mut a = [0xffu8; 4];
+        let mut b = [0xffu8; 4];
+        for (index, register) in [
+            Register::Switches0,
+            Register::Switches1,
+            Register::Measure,
+            Register::Control0,
+        ]
+        .iter()
+        .enumerate()
+        {
+            a[index] = phy.read_register(*register).await.unwrap_or(0xff);
+        }
+        for (index, register) in [
+            Register::Control1,
+            Register::Control2,
+            Register::Control3,
+            Register::MaskA,
+        ]
+        .iter()
+        .enumerate()
+        {
+            b[index] = phy.read_register(*register).await.unwrap_or(0xff);
+        }
+        source_regs(u32::from_be_bytes(a), u32::from_be_bytes(b));
     }
 
     async fn send<I2C>(
@@ -88,6 +124,7 @@ async fn source_session(
             if let Ok(status) = phy.read_status().await {
                 source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
             }
+            capture_regs(phy).await;
             return Err(error);
         }
         for _ in 0..10 {
@@ -95,6 +132,7 @@ async fn source_session(
             if interrupts.interrupt_a & (1 << 2) != 0 {
                 source_tx_error(0);
                 source_tx();
+                source_tx_header(packet.header());
                 return Ok(());
             }
             if interrupts.interrupt_a & (1 << 4) != 0 {
@@ -147,6 +185,40 @@ async fn source_session(
         // Source_Capabilities preamble.
         Timer::after_millis(2).await;
         above
+    }
+
+    /// Largest MDAC step whose nominal threshold is at or below 95% of target.
+    fn lower_mdac_step(target_mv: u16) -> u8 {
+        let lower_mv = (target_mv as u32 * 95) / 100;
+        (lower_mv / 420).saturating_sub(1).min(63) as u8
+    }
+
+    /// Smallest MDAC step whose nominal threshold is at or above 105% of target.
+    fn upper_mdac_step(target_mv: u16) -> u8 {
+        let upper_mv = (target_mv as u32 * 105) / 100;
+        ((upper_mv + 419) / 420).saturating_sub(1).min(63) as u8
+    }
+
+    async fn vbus_within_contract<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        target_mv: u16,
+        cc: fusb302::CcPin,
+    ) -> bool
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        let Some(lower) = fusb302::VbusThreshold::from_mdac_step(lower_mdac_step(target_mv))
+        else {
+            return false;
+        };
+        let Some(upper) = fusb302::VbusThreshold::from_mdac_step(upper_mdac_step(target_mv))
+        else {
+            return false;
+        };
+        if !vbus_above(phy, lower, cc).await {
+            return false;
+        }
+        !vbus_above(phy, upper, cc).await
     }
 
     fn classify_tps_error<E>(error: &tps55288::Error<E>) -> u8
@@ -269,6 +341,7 @@ async fn source_session(
     let mut tps_state = TpsApplyState::new();
     let mut policy = SourcePolicy::new();
     let mut message_id = 0u8;
+    let mut current_contract_mv = 5_000u16;
     let capabilities = FixedPdoSet::initial().encode();
 
     loop {
@@ -314,6 +387,48 @@ async fn source_session(
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
             return;
         }
+        // With the default 80 uA Rp a real Rd (5.1 kOhm) sits at ~0.41 V
+        // (BC_LVL=01), while an e-marker cable's Ra (1 kOhm) sits at ~0.08 V
+        // (BC_LVL=00) and an open pin rises above 1.23 V (BC_LVL=11).
+        Timer::after_millis(2).await;
+        match phy.read_status().await {
+            Ok(status) => {
+                source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
+                if status.status0 & 0x03 != 0x01 {
+                    source_fault(SOURCE_FAULT_CC_NOT_SINK);
+                    disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                    return;
+                }
+            }
+            Err(_) => {
+                source_fault(SOURCE_FAULT_CC_SETTLE);
+                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                return;
+            }
+        }
+        // Confirm the pin is still Rd after raising Rp to the 3 A setting.
+        if phy.set_host_current(fusb302::HostCurrent::MilliAmps3000).await.is_err() {
+            source_fault(SOURCE_FAULT_CC_SETTLE);
+            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+            return;
+        }
+        Timer::after_millis(2).await;
+        match phy.read_status().await {
+            Ok(status) => {
+                source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
+                if status.status0 & 0x03 != 0x03 {
+                    source_fault(SOURCE_FAULT_CC_NOT_SINK);
+                    disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                    return;
+                }
+            }
+            Err(_) => {
+                source_fault(SOURCE_FAULT_CC_SETTLE);
+                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                return;
+            }
+        }
+        capture_regs(&mut phy).await;
         source_stage(SOURCE_STAGE_CC_SETTLED);
         let external_vbus = vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await;
         if !matches!(policy.handle(SourceEvent::Attach { external_vbus }), SourceAction::EnableVbus5V) {
@@ -407,6 +522,7 @@ async fn source_session(
                     if status.status0 & (1 << 7) == 0 {
                         source_fault(SOURCE_FAULT_DETACH);
                         let _ = policy.handle(SourceEvent::Detach);
+                        current_contract_mv = 5_000;
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         if phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err() {
                             source_fault(SOURCE_FAULT_CC_SETTLE);
@@ -420,6 +536,7 @@ async fn source_session(
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         policy = SourcePolicy::new();
                         message_id = 0;
+                        current_contract_mv = 5_000;
                         source_session_reset();
                         source_stage(SOURCE_STAGE_DETACHED);
                         if phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err() {
@@ -431,16 +548,21 @@ async fn source_session(
                     // Source_Capabilities is a periodic broadcast while the
                     // source waits for the sink's Request message. A lost
                     // GoodCRC is not a regulator fault.
-                    if send(&mut phy, PD_DATA_SOURCE_CAPABILITIES, message_id, &capabilities)
-                        .await
-                        .is_ok()
-                    {
-                        if !capabilities_sent {
-                            capabilities_sent = true;
-                            source_advertised(5);
-                            source_stage(SOURCE_STAGE_ADVERTISED);
+                    if matches!(
+                        policy.state(),
+                        SourceState::AdvertiseCapabilities | SourceState::WaitRequest
+                    ) {
+                        if send(&mut phy, PD_DATA_SOURCE_CAPABILITIES, message_id, &capabilities)
+                            .await
+                            .is_ok()
+                        {
+                            if !capabilities_sent {
+                                capabilities_sent = true;
+                                source_advertised(5);
+                                source_stage(SOURCE_STAGE_ADVERTISED);
+                            }
+                            message_id = (message_id + 1) & 7;
                         }
-                        message_id = (message_id + 1) & 7;
                     }
                     continue;
                 }
@@ -455,6 +577,7 @@ async fn source_session(
             let message_type = (header & 0x1f) as u8;
             let payload = packet.payload();
             source_rx();
+            source_rx_header(header);
             let action = if (header >> 12) & 7 == 1 && message_type == PD_DATA_REQUEST {
                 match decode_request(payload) {
                     Ok(request) => {
@@ -502,6 +625,16 @@ async fn source_session(
                     source_stage(SOURCE_STAGE_ACCEPT_SENT);
                     let Some(contract) = policy.pending_contract() else { continue };
                     if !matches!(policy.handle(SourceEvent::AcceptSent), SourceAction::ConfigureOutput { .. }) { continue }
+                    let stepping_down = contract.voltage_mv < current_contract_mv;
+                    if stepping_down
+                        && apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Fpwm)
+                            .await
+                            .is_err()
+                    {
+                        source_fault(SOURCE_FAULT_SETPOINT_I2C);
+                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                        return;
+                    }
                     if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
                         source_fault(source_setpoint_fault(&error));
 
@@ -510,11 +643,9 @@ async fn source_session(
                     }
                     source_contract(contract.voltage_mv, contract.max_current_ma);
                     source_stage(SOURCE_STAGE_POWER_CONFIGURED);
-                    Timer::after_millis(30).await;
                     if !matches!(policy.handle(SourceEvent::PowerConfigured), SourceAction::None) { continue }
-                    let threshold = fusb302::VbusThreshold::from_mdac_step((contract.voltage_mv / 420).saturating_sub(1) as u8);
                     let mut rail = 0u16;
-                    for _ in 0..10 {
+                    for _ in 0..5 {
                         Timer::after_millis(5).await;
                         let sample = read_rail_mv(tps_i2c).await;
                         if sample > rail {
@@ -522,13 +653,26 @@ async fn source_session(
                         }
                     }
                     source_rail_mv(rail);
-                    let rail_ok = rail.abs_diff(contract.voltage_mv) <= contract.voltage_mv / 10;
-                    let stable = rail_ok
-                        && match threshold {
-                            Some(threshold) => vbus_above(&mut phy, threshold, active_cc).await,
-                            None => false,
-                        };
+                    // The FUSB302 comparator is the authoritative VBUS gate.
+                    // U17 is diagnostic telemetry only: its INA226 bus-voltage
+                    // register has been observed to report a small fraction of
+                    // the actual output and must not fail a valid contract.
+                    let mut stable = false;
+                    for _ in 0..30 {
+                        if vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await {
+                            stable = true;
+                            break;
+                        }
+                        Timer::after_millis(5).await;
+                    }
+                    if stepping_down {
+                        let _ = apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Pfm).await;
+                        Timer::after_millis(5).await;
+                        stable = stable
+                            && vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await;
+                    }
                     if stable && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy) {
+                        current_contract_mv = contract.voltage_mv;
                         if send(&mut phy, PD_CONTROL_PS_RDY, message_id, &[]).await.is_err() {
                             source_fault(SOURCE_FAULT_PS_RDY);
                             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;

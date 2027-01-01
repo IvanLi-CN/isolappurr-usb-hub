@@ -184,6 +184,7 @@ pub(crate) const CONTROL2_MODE_DFP: u8 = 0b110;
 pub(crate) const CONTROL2_MODE_UFP: u8 = 0b100;
 pub(crate) const CONTROL2_MODE_DRP: u8 = 0b010;
 pub(crate) const CONTROL2_TOGGLE: u8 = 1;
+pub(crate) const CONTROL2_TOG_RD_ONLY: u8 = 1 << 5;
 pub(crate) const CONTROL2_RW_MASK: u8 = 0b1110_1111;
 pub(crate) const CONTROL3_BIST_TMODE: u8 = 1 << 5;
 pub(crate) const CONTROL3_AUTO_HARD_RESET: u8 = 1 << 4;

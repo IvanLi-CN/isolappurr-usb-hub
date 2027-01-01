@@ -2,11 +2,11 @@
 
 ## 结论
 
-`fusb302` **0.2.2** 可以驱动 FUSB302B 作为 USB-C Source PHY，并提供 PD 报文传输能力；它不提供完整 Source policy、contract negotiation 或外部 VBUS 电源控制。当前仓库的 `Cargo.lock` 已锁定 0.2.2，且该版本是 crates.io 当前最新稳定版。
+`fusb302` **0.2.2** 可以驱动 FUSB302B 作为 USB-C Source PHY，并提供 PD 报文传输能力；它不提供完整 Source policy、contract negotiation 或外部 VBUS 电源控制。当前仓库通过 `[patch.crates-io]` 使用本地 `crates/fusb302`（基于 0.2.2，补充了 `HostCurrent`、`TOG_RD_ONLY` 等 Source 所需控制）。
 
 | 层级 | 结论 | 边界 |
 | --- | --- | --- |
-| `fusb302` 0.2.2 API | 支持 Source PHY | Source role、DFP、Rp、VCONN、Source toggle、PD FIFO TX/RX、VBUS comparator；不含 PD policy 或 VBUS 控制。 |
+| 本地 `crates/fusb302`（0.2.2 + patch） | 支持 Source PHY | Source role、DFP、Rp、VCONN、Source toggle（Source 模式仅对 Rd 停止）、PD FIFO TX/RX、VBUS comparator；不含 PD policy 或 VBUS 控制。 |
 | FUSB302BMPX | 可作为 Source PHY 使用 | 官方数据手册以 PD 2.0 为标称能力；`fusb302` 提供显式 `PdRevision::Rev30` opt-in，实际 PD 3.0/PPS 互操作由目标硬件验证。 |
 | `tps-husb` | 目标为 Fixed + PPS Source | U11 由 MCU 运行 Source policy，TPS55288 负责输出电压和限流，GPIO36/37 负责 VBUS/TPS 安全联动。 |
 
@@ -25,8 +25,8 @@
 
 ## 本仓库当前状态
 
-- `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP、RpDefault 和 Source toggle；`tps-husb` 的 `husb_source_runtime.inc` 已接入该 PHY、Fixed Source policy、TPS55288 和 VBUS gate。
-- `crates/isolapurr-firmware-core/src/pd_source.rs` 现在提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；硬件运行时接入仍需实物互操作验证。
+- `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP 和 Source toggle；toggle 阶段使用默认 Rp 以避免 e-marker 线缆的 Ra 被误判为 Rd，附着确认 Rd 后再切到 3 A Rp。`tps-husb` 的 `husb_source_runtime.inc` 已接入该 PHY、Fixed Source policy、TPS55288 和 VBUS gate。
+- `crates/isolapurr-firmware-core/src/pd_source.rs` 提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；`tps-husb` 已通过 LoadLynx 完成 5/9/12/15/20 V Fixed PDO 识别与合同验证，PPS 仍需后续 PR 实现。
 - `tps-husb` 的近期交付范围已确定为 Fixed PDO 5 V、9 V、12 V、15 V、20 V，首阶段限制为最高 3 A / 60 W。
 - 产品最终目标是 Fixed + PPS Source：Fixed 保持上述五个主要档位；PPS 支持 3.3–21 V、20 mV 步进，电流以 50 mA 步进，单次请求不超过 5 A 和 100 W。超过首阶段 3 A / 60 W 的广告必须通过 5 A 线缆身份、可信输入功率预算、TPS55288 工作点、已资格验证的板级热/电气范围和无故障状态的正向检查；任一条件未知或不满足时限制为不超过 3 A / 60 W，且不广告超过该预算的 PPS APDO。PPS 仍是最终必须完成的能力，不因回退广告而免除实现和互操作验收。
 

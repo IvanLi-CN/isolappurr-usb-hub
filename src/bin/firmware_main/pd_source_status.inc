@@ -29,6 +29,7 @@ pub(crate) const SOURCE_FAULT_HARD_RESET: u8 = 9;
 pub(crate) const SOURCE_FAULT_DETACH: u8 = 10;
 pub(crate) const SOURCE_FAULT_SETPOINT_I2C: u8 = 11;
 pub(crate) const SOURCE_FAULT_SETPOINT_RANGE: u8 = 12;
+pub(crate) const SOURCE_FAULT_CC_NOT_SINK: u8 = 13;
 
 static SOURCE_STAGE: AtomicU8 = AtomicU8::new(SOURCE_STAGE_DETACHED);
 static SOURCE_FAULT: AtomicU8 = AtomicU8::new(SOURCE_FAULT_NONE);
@@ -49,6 +50,12 @@ static SOURCE_TPS_PROBE_AFTER: AtomicU8 = AtomicU8::new(0);
 static SOURCE_RAIL_MV: AtomicU16 = AtomicU16::new(0);
 static SOURCE_TPS_MODE: AtomicU8 = AtomicU8::new(0);
 static SOURCE_TPS_STATUS: AtomicU8 = AtomicU8::new(0);
+static SOURCE_REGS_A: AtomicU32 = AtomicU32::new(0);
+static SOURCE_REGS_B: AtomicU32 = AtomicU32::new(0);
+static SOURCE_RX_H0: AtomicU32 = AtomicU32::new(0);
+static SOURCE_RX_H1: AtomicU32 = AtomicU32::new(0);
+static SOURCE_TX_H0: AtomicU32 = AtomicU32::new(0);
+static SOURCE_TX_H1: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn source_stage(stage: u8) {
     SOURCE_STAGE.store(stage, Ordering::Release);
@@ -87,8 +94,26 @@ pub(crate) fn source_phy_status(status0: u8, status1: u8, status0a: u8, status1a
     SOURCE_PHY_STATUS.store(u32::from_be_bytes([status0, status1, status0a, status1a]), Ordering::Release);
 }
 
+/// Record the FUSB302 configuration registers at the point of use:
+/// `A = SWITCHES0, SWITCHES1, MEASURE, CONTROL0` and
+/// `B = CONTROL1, CONTROL2, CONTROL3, MASKA`.
+pub(crate) fn source_regs(a: u32, b: u32) {
+    SOURCE_REGS_A.store(a, Ordering::Release);
+    SOURCE_REGS_B.store(b, Ordering::Release);
+}
+
 pub(crate) fn source_rx() {
     SOURCE_RX.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(crate) fn source_rx_header(header: u16) {
+    SOURCE_RX_H1.store(SOURCE_RX_H0.load(Ordering::Relaxed), Ordering::Relaxed);
+    SOURCE_RX_H0.store(u32::from(header), Ordering::Release);
+}
+
+pub(crate) fn source_tx_header(header: u16) {
+    SOURCE_TX_H1.store(SOURCE_TX_H0.load(Ordering::Relaxed), Ordering::Relaxed);
+    SOURCE_TX_H0.store(u32::from(header), Ordering::Release);
 }
 
 pub(crate) fn source_reject() {
@@ -170,6 +195,7 @@ const fn source_fault_name(fault: u8) -> &'static str {
         SOURCE_FAULT_DETACH => "detach",
         SOURCE_FAULT_SETPOINT_I2C => "setpoint_i2c",
         SOURCE_FAULT_SETPOINT_RANGE => "setpoint_range",
+        SOURCE_FAULT_CC_NOT_SINK => "cc_not_sink",
         _ => "none",
     }
 }
@@ -186,7 +212,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"phyStatus\":\"0x{:08x}\",\"rx\":{},\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"phyStatus\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
@@ -200,7 +226,13 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_TX.load(Ordering::Acquire),
         SOURCE_TX_ERROR.load(Ordering::Acquire),
         SOURCE_PHY_STATUS.load(Ordering::Acquire),
+        SOURCE_REGS_A.load(Ordering::Acquire),
+        SOURCE_REGS_B.load(Ordering::Acquire),
         SOURCE_RX.load(Ordering::Acquire),
+        SOURCE_RX_H0.load(Ordering::Acquire),
+        SOURCE_RX_H1.load(Ordering::Acquire),
+        SOURCE_TX_H0.load(Ordering::Acquire),
+        SOURCE_TX_H1.load(Ordering::Acquire),
         SOURCE_REJECT.load(Ordering::Acquire),
         SOURCE_RESTARTS.load(Ordering::Acquire),
         source_probe_name(SOURCE_TPS_PROBE_BEFORE.load(Ordering::Acquire)),

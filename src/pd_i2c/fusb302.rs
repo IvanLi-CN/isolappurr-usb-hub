@@ -71,12 +71,8 @@ where
             data_role: DataRole::Ufp,
             auto_goodcrc: true,
             retry_count: RetryCount::Three,
-            // The Source policy owns recovery and re-advertisement. Leaving
-            // automatic resets enabled would keep the TX FIFO occupied with
-            // an implicit Soft/Hard Reset after a lost GoodCRC, preventing the
-            // next periodic Source_Capabilities attempt from being submitted.
-            auto_soft_reset: false,
-            auto_hard_reset: false,
+            auto_soft_reset: true,
+            auto_hard_reset: true,
             receive_sop: ReceiveSopMask::NONE,
         })
         .await?;
@@ -105,12 +101,20 @@ where
             data_role: DataRole::Dfp,
             auto_goodcrc: true,
             retry_count: RetryCount::Three,
-            auto_soft_reset: true,
-            auto_hard_reset: true,
+            // The Source policy owns recovery and re-advertisement. Leaving
+            // automatic resets enabled would keep the TX FIFO occupied with
+            // an implicit Soft/Hard Reset after a lost GoodCRC, preventing the
+            // next periodic Source_Capabilities attempt from being submitted.
+            auto_soft_reset: false,
+            auto_hard_reset: false,
             receive_sop: ReceiveSopMask::NONE,
         })
         .await?;
-    device.set_host_current(HostCurrent::MilliAmps3000).await?;
+    // The datasheet requires the default host current during autonomous
+    // toggling: with a 3 A Rp an e-marker cable's Ra (1 kOhm) rises to
+    // ~0.33 V and is misclassified as Rd by the toggle engine. The actual
+    // 3 A advertisement is applied after the Rd orientation is confirmed.
+    device.set_host_current(HostCurrent::Default).await?;
     device.set_cc_pull(CcPin::Cc1, CcPull::Up).await?;
     device.set_cc_pull(CcPin::Cc2, CcPull::Up).await?;
     // A source port is legitimately detached at boot. Do not block startup

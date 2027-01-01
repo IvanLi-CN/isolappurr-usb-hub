@@ -4,7 +4,7 @@
 
 ## Current Status
 
-- Implementation: 网表与 Gerber 制造文件已保存在本版目录；`tps-husb` Fixed Source runtime 已接入 I2C1 上的 U11 FUSB302、I2C0 上的 TPS55288/GPIO36/37，并补齐 detach、Hard Reset、VBUS 安全检查、FUSB PHY 发送结果诊断和 Source_Capabilities 周期性重发。当前已修复 VBUS comparator 切换后的测量稳定时间问题，真实 PD sink 仍未返回 GoodCRC；PPS 与超过首阶段能力的 5 A / 100 W 仍属于后续能力交付。
+- Implementation: 网表与 Gerber 制造文件已保存在本版目录；`tps-husb` Fixed Source runtime 已接入 I2C1 上的 U11 FUSB302、I2C0 上的 TPS55288/GPIO36/37，并完成 Source toggle、CC 方向识别、VBUS 安全检查、Source_Capabilities 广播、Accept/PS_RDY 和 TPS55288 电压转换。LoadLynx 可完成 5/9/12/15/20 V Fixed PDO 识别与合同建立，并在约 100 mA 负载下保持稳定；PPS 与超过首阶段能力的 5 A / 100 W 仍属于后续能力交付。
 - Lifecycle: active
 - Catalog note: 独立新增版本，不替代 `tps-fusb` 或 `tps-sw`。
 
@@ -15,7 +15,7 @@
 - `REQ-HUSB-003`: `docs/tps-husb-input-power-path-selection.md` 记录 DC/USB 拓扑和 `DC_CE` 极性。
 - `REQ-HUSB-004`: `docs/mcu-resource-allocation-tps-husb.md` 与 `docs/netlist/tps-husb-checklist.md` 记录 RN4 默认态和 GPIO/I2C 归属。
 - `REQ-HUSB-005`: `hardware/tps-husb/manufacturing/2026-09-30/` 保存网表与 Gerber ZIP 原始字节；`MANIFEST.md` 记录 SHA-256、来源关系和导出物边界。
-- `REQ-HUSB-006`: 规格已冻结为输出 Fixed PDO 5/9/12/15/20 V，首阶段上限为 3 A / 60 W；`pd_source` 核心策略和 `tps-husb` Source runtime 已形成代码闭环，仍需协议分析仪、负载和板级故障验证。
+- `REQ-HUSB-006`: 规格已冻结为输出 Fixed PDO 5/9/12/15/20 V，首阶段上限为 3 A / 60 W；`pd_source` 核心策略和 `tps-husb` Source runtime 已形成代码闭环，并已通过 LoadLynx 的 Fixed PDO 与负载验证；仍需协议分析仪和板级故障验证。
 - `REQ-HUSB-007`: 最终目标已冻结为 Fixed + PPS Source；PPS 范围、100 W 总功率边界、5 A 线缆身份、输入预算、板级资格、PS_RDY 成功边界和保守回退规则见 `SPEC.md`。PPS 及 5 A / 100 W 功率路径当前仍未实现或验证。
 
 ## Output Stage Preconditions
@@ -40,15 +40,15 @@
 - **`VOUT_TPS` 实测为 0**：U17 读数与变换器未工作一致。
 - **GPIO 极性不是原因**：`VBUS_GATE`/`CE_TPS` 四种电平组合下 U14 全部 NACK。
 
-本次周期性掉电分为两个可复现阶段：此前 FUSB302 在从 CC 测量切换到 VBUS comparator 后立即读取，导致 `fault=vbus_invalid`，即使 LoadLynx 短暂测到约 5 V 也会被固件主动关断；加入 2 ms 测量稳定等待后，硬件快照出现 `STATUS0=0xA0`（VBUSOK 与 COMP 均置位），该门限不再是当前失败点。
-
-最新烧录版本在 LoadLynx 输出启用后能够保持约 5 V：Source 进入 `vbus_5v` 并检测到 `phyStatus=0xA0280C00`，随后把 Source Capabilities 写入 FUSB302 FIFO，并按固定间隔重发；LoadLynx 当前 Wi-Fi transport 不允许通过已发布 CLI 执行 `pd set`，其 `/api/v1/pd` 仍为 `attached=false`、`fixed_pdos=[]`，FUSB302 没有报告 `I_TXSENT`/GoodCRC（当前快照 `txError=2` 表示发送等待超时）。Source 不再因单次无 GoodCRC 立即关断 VBUS，但真实 PDO 仍未被 sink 识别。
-
-当前 LoadLynx 在启用约 100 mA 负载时持续观察到约 5 V，Source `restarts=0`、`fault=none`，最终已关闭负载输出；但 LoadLynx 仍没有形成 PD attach，5 V Fixed PDO 识别、5/9/12 V 合同和稳态负载能力仍未通过。
-
 更换前的排查顺序是 VSYS → U6 使能分压 → L4/`+5V`，而不是 PD 固件。
 
-- **VBUS_TPS 不能单独作为有电证据**：它是 Q6 之后的节点，变换器停机后残存电荷会把 FUSB302 比较器长期维持在 vSafe5 以上；输出有效性判断同时需要 U17 实测的 `VOUT_TPS`。
+## Fixed Source 互操作验证
+
+- **CC 方向识别**：FUSB302 Source toggle 阶段使用默认 80 µA Rp；附着后先按 BC_LVL 确认 CC 上是 Rd（5.1 kΩ）而不是 e-marker 线缆的 Ra（1 kΩ），再切换到 3 A Rp 并再次确认。此前直接在 3 A Rp 下 toggle 会把 Ra 电压抬到约 0.33 V 并被误判为 Rd，固件因此在 e-marker 线缆的 VCONN CC 上广播 PD，永远收不到 GoodCRC。
+- **VBUS 判断**：`VBUS_TPS` 在变换器停机后可能因残存电荷保持高电平，输出有效性以 FUSB302 的 VBUS comparator 为准；U17 INA226 的 bus-voltage 寄存器在板上读数与 LoadLynx 实测不一致（5 V 时约 0.45 V），只作为诊断遥测，不能作为 PS_RDY 门限。
+- **合同电压窗口**：发送 PS_RDY 前要求 VBUS 同时高于目标电压的约 95% 下限并低于约 105% 上限；降压转换（如 20 V → 5 V）先把 TPS55288 切到 FPWM 使其吸收输出电容电荷，VBUS 进入目标窗口后再恢复 PFM 并发送 PS_RDY，避免无负载时 VBUS 长时间停留在旧电压。
+- **Source_Capabilities 重发**：只在 Advertise/WaitRequest 阶段周期性重发；进入 Ready 后不再主动重发，避免 Sink 反复重新 Request 造成合同循环。
+- **LoadLynx 实测**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 各 3 A 的 `fixed_pdos`；逐个请求 pos 2..5 均建立对应合同（9/12/15/20 V，1000 mA），约 100 mA 负载下电压分别约 9.04/12.05/15.02/20.03 V；20 V → 5 V 无负载降压可回到 5 V 窗口并恢复 5 V 合同；全程 Source `fault=none`、`restarts=0`。
 
 ## Verification Commands
 
@@ -74,10 +74,10 @@
 ## Remaining Gaps
 
 - 尚未保存可编辑 PCB 源文件、BOM 或贴装文件；Gerber 是制造导出物。
-- 独立固件 profile、冷启动、双输入、10 A 热设计、30 V 极限及 USB-PD 合同的实物验证状态未由本次材料证明。
-- USB-C 输出 Fixed Source 运行时已通过代码构建、FUSB302 FIFO 发送路径、真实板级 VBUS comparator 检查和无 GoodCRC 时保持 5 V 的安全复测；真实 sink 的 GoodCRC、Source Capabilities 解析、5 V Fixed 合同及后续电压档位仍未完成。PPS Source、5 A / 100 W 功率路径、线缆能力识别和热验证仍未完成。
-- LoadLynx Wi-Fi 当前只能通过已发布 CLI 读取状态和控制负载；`loadlynx pd set` 明确要求 USB/devd transport，当前保存设备只有 LAN transport，因此不能用合规的用户工具路径激活 PD sink。未将 FUSB302 的 FIFO 写入、无 GoodCRC 的发送等待超时或 LoadLynx 5 V 读数计作 PD Fixed 通过。
-- 9 V/12 V Fixed PDO 尚未形成合同；PPS 与 5 A / 100 W 目标继续保持未验证状态。
+- 独立固件 profile、冷启动、双输入、10 A 热设计、30 V 极限及更高功率的 USB-PD 合同仍未由本次材料证明。
+- USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、合同建立和约 100 mA 负载验证；尚未用协议分析仪核对全部 PD 时序，也未验证更高电流、热设计、线缆身份识别和 5 A / 100 W 路径。
+- LoadLynx 的已发布 `loadlynx pd set` CLI 要求 USB/devd transport，而当前保存设备只有 LAN transport；本次通过 LoadLynx 的 HTTP/Web PD 设置接口切换 PDO，不将该方式视为已发布 CLI 能力。
+- PPS Source 与 5 A / 100 W 目标仍未实现或验证。
 
 ## Related Changes
 

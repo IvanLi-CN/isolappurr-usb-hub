@@ -14,14 +14,14 @@ use crate::{
         CONTROL0_HOST_CURRENT_MASK, CONTROL0_RW_MASK, CONTROL0_TX_FLUSH, CONTROL1_BIST_MODE2,
         CONTROL1_ENSOP1, CONTROL1_ENSOP1DB, CONTROL1_ENSOP2, CONTROL1_ENSOP2DB, CONTROL1_RW_MASK,
         CONTROL1_RX_FLUSH, CONTROL2_MODE_DFP, CONTROL2_MODE_DRP, CONTROL2_MODE_UFP,
-        CONTROL2_RW_MASK, CONTROL2_TOGGLE, CONTROL3_AUTO_HARD_RESET, CONTROL3_AUTO_RETRY,
-        CONTROL3_AUTO_SOFT_RESET, CONTROL3_BIST_TMODE, CONTROL3_RETRY_COUNT_MASK, CcPin, CcPull,
-        DataRole, MEASURE_MDAC_MASK, MEASURE_MEAS_VBUS, MEASURE_RW_MASK, POWER_ALL, PdRevision,
-        PowerRole, RESET_PD, RESET_SW, Register, STATUS0_COMP, STATUS1_RX_EMPTY, STATUS1_TX_EMPTY,
-        SWITCHES0_MEAS_CC1, SWITCHES0_MEAS_CC2, SWITCHES0_PDWN1, SWITCHES0_PDWN2, SWITCHES0_PU_EN1,
-        SWITCHES0_PU_EN2, SWITCHES0_VCONN_CC1, SWITCHES0_VCONN_CC2, SWITCHES1_AUTO_CRC,
-        SWITCHES1_DATA_ROLE, SWITCHES1_POWER_ROLE, SWITCHES1_RW_MASK, SWITCHES1_SPEC_REV_MASK,
-        SWITCHES1_TXCC1, SWITCHES1_TXCC2, ToggleMode,
+        CONTROL2_RW_MASK, CONTROL2_TOG_RD_ONLY, CONTROL2_TOGGLE, CONTROL3_AUTO_HARD_RESET,
+        CONTROL3_AUTO_RETRY, CONTROL3_AUTO_SOFT_RESET, CONTROL3_BIST_TMODE,
+        CONTROL3_RETRY_COUNT_MASK, CcPin, CcPull, DataRole, MEASURE_MDAC_MASK, MEASURE_MEAS_VBUS,
+        MEASURE_RW_MASK, POWER_ALL, PdRevision, PowerRole, RESET_PD, RESET_SW, Register,
+        STATUS0_COMP, STATUS1_RX_EMPTY, STATUS1_TX_EMPTY, SWITCHES0_MEAS_CC1, SWITCHES0_MEAS_CC2,
+        SWITCHES0_PDWN1, SWITCHES0_PDWN2, SWITCHES0_PU_EN1, SWITCHES0_PU_EN2, SWITCHES0_VCONN_CC1,
+        SWITCHES0_VCONN_CC2, SWITCHES1_AUTO_CRC, SWITCHES1_DATA_ROLE, SWITCHES1_POWER_ROLE,
+        SWITCHES1_RW_MASK, SWITCHES1_SPEC_REV_MASK, SWITCHES1_TXCC1, SWITCHES1_TXCC2, ToggleMode,
     },
 };
 
@@ -271,7 +271,16 @@ where
             ToggleMode::DualRole => CONTROL2_MODE_DRP,
         };
         self.update_register(Register::Control2, |value| {
-            (value & CONTROL2_RW_MASK & !0b111) | mode_bits | CONTROL2_TOGGLE
+            let mut next = (value & CONTROL2_RW_MASK & !0b111) | mode_bits | CONTROL2_TOGGLE;
+            // A source must not stop toggling on an e-marker cable's Ra:
+            // Ra is not a sink and carries no PD receiver. Only Rd proves a
+            // sink is attached on that CC pin.
+            if matches!(mode, ToggleMode::Source) {
+                next |= CONTROL2_TOG_RD_ONLY;
+            } else {
+                next &= !CONTROL2_TOG_RD_ONLY;
+            }
+            next
         })
         .await
     }
@@ -430,7 +439,8 @@ where
         Ok(Some(PdPacket::from_fifo(sop, header, payload)))
     }
 
-    async fn read_register(&mut self, register: Register) -> Result<u8, Error<I2C::Error>> {
+    /// Read one raw FUSB302B register.
+    pub async fn read_register(&mut self, register: Register) -> Result<u8, Error<I2C::Error>> {
         let mut value = [0];
         self.i2c
             .write_read(self.address, &[register.address()], &mut value)
