@@ -1,11 +1,11 @@
 type HusbI2cDevice = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice<
     'static,
-    embassy_sync_07::blocking_mutex::raw::NoopRawMutex,
+    embassy_sync_08::blocking_mutex::raw::NoopRawMutex,
     isolapurr_usb_hub::pd_i2c::I2cAllowlist<esp_hal::i2c::master::I2c<'static, esp_hal::Async>>,
 >;
 type HusbSourceI2cDevice = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice<
     'static,
-    embassy_sync_07::blocking_mutex::raw::NoopRawMutex,
+    embassy_sync_08::blocking_mutex::raw::NoopRawMutex,
     isolapurr_usb_hub::telemetry::TelemetryI2cAllowlist<
         esp_hal::i2c::master::I2c<'static, esp_hal::Async>,
     >,

@@ -115,8 +115,8 @@
     // U11 is on I2C1 (SDA/SCL); U10 and U14 share I2C0 (SDA2/SCL2).
     // Neither output GPIO is enabled until the Source task validates the
     // partner and completes the 5 V power-up sequence.
-    let husb_i2c0_bus = HUSB_I2C0_BUS.init(embassy_sync_07::mutex::Mutex::new(i2c0));
-    let husb_i2c1_bus = HUSB_I2C1_BUS.init(embassy_sync_07::mutex::Mutex::new(i2c1));
+    let husb_i2c0_bus = HUSB_I2C0_BUS.init(embassy_sync_08::mutex::Mutex::new(i2c0));
+    let husb_i2c1_bus = HUSB_I2C1_BUS.init(embassy_sync_08::mutex::Mutex::new(i2c1));
     let source_i2c = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice::new(husb_i2c1_bus);
     let tps_i2c = embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice::new(husb_i2c0_bus);
     _spawner.spawn(husb_source_runtime_task(source_i2c, tps_i2c, _vbus_gate, _ce_tps).unwrap());
