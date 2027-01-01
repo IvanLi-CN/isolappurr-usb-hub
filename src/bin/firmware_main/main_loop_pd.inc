@@ -773,7 +773,7 @@
                 thermal_effective_power_watts,
             )
         } else {
-            quantize_ilim_ma_floor_with_margin(requested_i_lim_ma)
+            quantize_ilim_ma_floor(requested_i_lim_ma)
         };
 
         let target_tps_cdc_rise = if power_config.tps_mode == TpsMode::Manual {

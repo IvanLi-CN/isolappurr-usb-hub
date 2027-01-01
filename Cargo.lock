@@ -1644,6 +1644,7 @@ dependencies = [
  "embedded-hal-async",
  "heapless 0.8.0",
  "sw2303",
+ "tps55288-rs",
 ]
 
 [[package]]

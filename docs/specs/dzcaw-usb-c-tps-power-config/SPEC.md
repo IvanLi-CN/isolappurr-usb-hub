@@ -107,6 +107,7 @@ for diagnostics.
   `0xAD bit7`.
 - In `auto_follow`, firmware MUST force TPS cable compensation to `0V rise`
   and apply the saved SW2303 line-compensation value.
+- In `auto_follow`, firmware MUST quantize the SW2303 request current down to TPS55288 `IOUT_LIMIT` 50 mA register steps without subtracting an additional safety margin, so a negotiated PPS 3 A contract programs `3000 mA` when the runtime thermal power cap permits a 3 A current limit; the applied `IOUT_LIMIT` MUST NOT be lower than the negotiated request except when 50 mA quantization, the `ILIM_MAX_MA` clamp, or the runtime thermal power cap yields a lower current limit.
 - In `manual`, firmware MUST force SW2303 line compensation off and apply the
   saved TPS cable-compensation rise.
 - Web UI MUST add `TPS cable compensation` inside `Output mode` between
@@ -418,6 +419,9 @@ for diagnostics.
   then TPS55288 cable compensation is forced to `0V rise` and SW2303 line
   compensation is expanded from the saved owner-facing setting into
   `0x14 + 0xA4 + 0xAD bit7`.
+- Given `tps_mode=auto_follow`, a PPS contract of `12500 mV @ 3000 mA`, and a runtime thermal power cap that permits a current limit at or above 3 A, when firmware applies the TPS setpoint, then `tps_setpoint.iout_limit_ma` is `3000 mA` rather than `2950 mA`.
+- Given `tps_mode=auto_follow`, a `5000 mV @ 3250 mA` fixed request, and a runtime thermal power cap that permits a current limit at or above 3.25 A, when firmware applies the TPS setpoint, then `tps_setpoint.iout_limit_ma` is `3250 mA`.
+- Given `tps_mode=auto_follow` and a runtime thermal power cap that yields a current limit below the negotiated request current, when firmware applies the TPS setpoint, then the limit is quantized down to the 50 mA step at or below that thermal-clamped current limit and may be lower than the contract current.
 - Given `tps_mode=manual`, when firmware applies runtime power policy, then
   SW2303 line compensation is forced off while TPS55288 applies the saved
   `manual.tps_cdc_rise_mv` value using internal CDC mode only.
