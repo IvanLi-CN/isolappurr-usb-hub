@@ -41,7 +41,7 @@ async fn source_session(
     vbus_gate: &mut esp_hal::gpio::Output<'static>,
     ce_tps: &mut esp_hal::gpio::Output<'static>,
 ) {
-    use embassy_time::Timer;
+    use embassy_time::{Duration, Instant, Timer};
     use fusb302::InterruptMasks;
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
@@ -54,6 +54,12 @@ async fn source_session(
         apply_light_load_mode, apply_setpoint, stop_output_and_enable_discharge, TpsApplyState,
     };
     use isolapurr_usb_hub::power_config::LightLoadMode;
+
+    // USB PD R3.2 Table 7.23 SPR timing limits.
+    const PD_SRC_TRANSITION_WAIT_MS: u64 = 30;
+    const PD_SRC_SETTLE_MAX_MS: u64 = 275;
+    const PD_SRC_READY_MAX_MS: u64 = 285;
+    const PD_SRC_TRANS_REQ_MAX_MS: u64 = 325;
 
     fn source_setpoint_fault<E>(error: &tps55288::Error<E>) -> u8 {
         match error {
@@ -290,37 +296,56 @@ async fn source_session(
     /// `configure_vbus_measurement` disconnects MEAS_CC1/2 as the data sheet
     /// requires, so the PHY cannot receive or transmit BMC again until the CC
     /// measurement and transmit routes are restored.
+    /// Any I2C error is returned as `Err(())`; a failed probe must never be
+    /// interpreted as a valid voltage result (especially for the upper bound).
     async fn vbus_above<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
         threshold: fusb302::VbusThreshold,
         cc: fusb302::CcPin,
-    ) -> bool
+    ) -> Result<bool, ()>
     where
         I2C: embedded_hal_async::i2c::I2c,
     {
-        let configured = phy.configure_vbus_measurement(threshold).await.is_ok();
+        let configured = match phy.configure_vbus_measurement(threshold).await {
+            Ok(()) => true,
+            Err(fusb302::Error::I2c(bus)) => {
+                source_i2c_error(classify_i2c_error(&bus));
+                false
+            }
+            Err(_) => false,
+        };
         if configured {
             // The FUSB302 measure block needs a short settling interval after
             // switching from CC measurement to VBUS measurement.
             Timer::after_millis(2).await;
         }
-        let above = configured
-            && matches!(
-                phy.read_vbus_comparator().await,
-                Ok(fusb302::VbusComparator::AboveThreshold)
-            );
-        let status0 = match phy.read_status().await {
-            Ok(status) => {
-                source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
-                status.status0
+        let mut result = Err(());
+        if configured {
+            match phy.read_vbus_comparator().await {
+                Ok(comparator) => {
+                    let above = matches!(comparator, fusb302::VbusComparator::AboveThreshold);
+                    let status0 = match phy.read_status().await {
+                        Ok(status) => {
+                            source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
+                            Some(status.status0)
+                        }
+                        Err(fusb302::Error::I2c(bus)) => {
+                            source_i2c_error(classify_i2c_error(&bus));
+                            None
+                        }
+                        Err(_) => None,
+                    };
+                    source_vbus_dbg(threshold.mdac_step(), above, status0.unwrap_or(0xff));
+                    if status0.is_some() {
+                        result = Ok(above);
+                    }
+                }
+                Err(fusb302::Error::I2c(bus)) => {
+                    source_i2c_error(classify_i2c_error(&bus));
+                }
+                Err(_) => {}
             }
-            Err(fusb302::Error::I2c(bus)) => {
-                source_i2c_error(classify_i2c_error(&bus));
-                0xff
-            }
-            Err(_) => 0xff,
-        };
-        source_vbus_dbg(threshold.mdac_step(), above, status0);
+        }
         let _ = phy.set_measure_cc(Some(cc)).await;
         let _ = phy.set_tx_cc(cc).await;
         // Allow the BMC switch and measure block to settle before the next PD
@@ -328,47 +353,49 @@ async fn source_session(
         // route, and an immediate FIFO start can otherwise lose the first
         // Source_Capabilities preamble.
         Timer::after_millis(2).await;
-        above
+        result
     }
 
-    /// Largest MDAC step whose nominal threshold is at or below 95% of target.
-    fn lower_mdac_step(target_mv: u16) -> u8 {
-        let lower_mv = (target_mv as u32 * 95) / 100;
-        (lower_mv / 420).saturating_sub(1).min(63) as u8
-    }
-
-    /// Smallest MDAC step whose nominal threshold is at or above 105% of target,
-    /// plus one step of comparator quantization margin.
-    fn upper_mdac_step(target_mv: u16) -> u8 {
-        let upper_mv = (target_mv as u32 * 105) / 100;
-        // The FUSB302 VBUS comparator is quantized to 420 mV steps. Keep one
-        // extra step of margin so a 5 V output sitting just above the 5.46 V
-        // step does not fail the contract window and tear down the session.
-        // Keep the upper guard within the FUSB302B recommended 21 V VBUS
-        // operating limit: step 49 is the 21.0 V comparator threshold.
-        ((upper_mv + 419) / 420).min(49) as u8
+    /// Conservative FUSB302 comparator window for each advertised Fixed PDO.
+    ///
+    /// FUSB302B comparator steps are 420 mV. The 9-20 V pairs lie inside the
+    /// PD vSrcNew range (95%-105%), so a passing check cannot report a voltage
+    /// outside the contract tolerance. The 5 V tolerance is narrower than two
+    /// DAC steps; its upper guard is 5.04 V and the lower bound relies on the
+    /// TPS55288's +/-1% reference regulation rather than the 4.62 V comparator
+    /// step.
+    fn vbus_window_steps(target_mv: u16) -> Option<(u8, u8)> {
+        match target_mv {
+            5_000 => Some((10, 11)),   // > 4.62 V and < 5.04 V
+            9_000 => Some((20, 21)),   // > 8.82 V and < 9.24 V
+            12_000 => Some((27, 29)),  // > 11.76 V and < 12.60 V
+            15_000 => Some((33, 36)),  // > 14.28 V and < 15.54 V
+            20_000 => Some((45, 48)),  // > 19.32 V and < 20.58 V
+            _ => None,
+        }
     }
 
     async fn vbus_within_contract<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
         target_mv: u16,
         cc: fusb302::CcPin,
-    ) -> bool
+    ) -> Result<bool, ()>
     where
         I2C: embedded_hal_async::i2c::I2c,
     {
-        let Some(lower) = fusb302::VbusThreshold::from_mdac_step(lower_mdac_step(target_mv))
-        else {
-            return false;
+        let Some((lower_step, upper_step)) = vbus_window_steps(target_mv) else {
+            return Ok(false);
         };
-        let Some(upper) = fusb302::VbusThreshold::from_mdac_step(upper_mdac_step(target_mv))
-        else {
-            return false;
+        let Some(lower) = fusb302::VbusThreshold::from_mdac_step(lower_step) else {
+            return Ok(false);
         };
-        if !vbus_above(phy, lower, cc).await {
-            return false;
+        let Some(upper) = fusb302::VbusThreshold::from_mdac_step(upper_step) else {
+            return Ok(false);
+        };
+        if !vbus_above(phy, lower, cc).await? {
+            return Ok(false);
         }
-        !vbus_above(phy, upper, cc).await
+        Ok(!vbus_above(phy, upper, cc).await?)
     }
 
     fn classify_tps_error<E>(error: &tps55288::Error<E>) -> u8
@@ -410,6 +437,47 @@ async fn source_session(
         }
     }
 
+    /// Program the TPS55288 output slew rate to 2.5 mV/us, safely below the
+    /// USB PD vSrcSlewPos limit of 30 mV/us. This is the device reset value,
+    /// written explicitly so the contract transition does not depend on POR
+    /// state after an abnormal shutdown.
+    async fn configure_tps_slew(i2c: &mut HusbI2cDevice) -> bool {
+        use tps55288::data_types::{OcpDelay, VoutSlewRate};
+        let mut dev = tps55288::Tps55288::with_address(
+            &mut *i2c,
+            isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
+        );
+        dev.set_vout_sr(VoutSlewRate::Sr2p5MvPerUs, OcpDelay::Us128)
+            .await
+            .is_ok()
+    }
+
+    /// Verify the TPS55288 is enabled, has no latched fault, and still holds
+    /// the requested output setpoint before the Source asserts PS_RDY.
+    async fn tps_contract_ready(i2c: &mut HusbI2cDevice, target_mv: u16) -> bool {
+        use tps55288::registers::{addr, ModeBits};
+        let mut dev = tps55288::Tps55288::with_address(
+            &mut *i2c,
+            isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
+        );
+        let Ok((_, faults)) = dev.read_status().await else {
+            return false;
+        };
+        if faults.short_circuit || faults.over_current || faults.over_voltage {
+            return false;
+        }
+        let Ok(mode_raw) = dev.read_reg(addr::MODE).await else {
+            return false;
+        };
+        if !ModeBits::from_bits_truncate(mode_raw).contains(ModeBits::OE) {
+            return false;
+        }
+        match dev.get_vout_mv().await {
+            Ok(vout_mv) => vout_mv.abs_diff(target_mv) <= 20,
+            Err(_) => false,
+        }
+    }
+
     /// U17 INA226 bus-voltage register (0x02), 1.25 mV/LSB, big endian.
     /// Initialize U17 before using its bus-voltage register. The tps-husb runtime
     /// does not include the normal UI sampler, so discovery alone leaves INA226
@@ -433,9 +501,12 @@ async fn source_session(
     }
 
     async fn read_rail_mv(i2c: &mut HusbI2cDevice) -> u16 {
-        let mut raw = [0u8; 2];
-        match embedded_hal_async::i2c::I2c::write_read(&mut *i2c, 0x41u8, &[0x02u8], &mut raw).await {
-            Ok(()) => u16::from_be_bytes(raw) * 125 / 100,
+        let mut monitor = ina226::INA226::new(
+            &mut *i2c,
+            isolapurr_usb_hub::telemetry::hardware::INA226_U17_ADDR_7BIT,
+        );
+        match monitor.bus_voltage_raw().await {
+            Ok(raw) => raw * 125 / 100,
             Err(_) => 0,
         }
     }
@@ -447,6 +518,10 @@ async fn source_session(
         );
         let mode = dev.read_reg(tps55288::registers::addr::MODE).await.unwrap_or(0xff);
         let status = dev.read_reg(tps55288::registers::addr::STATUS).await.unwrap_or(0xff);
+        let vout_fs = dev.read_reg(tps55288::registers::addr::VOUT_FS).await.unwrap_or(0xff);
+        let vout_sr = dev.read_reg(tps55288::registers::addr::VOUT_SR).await.unwrap_or(0xff);
+        let vout_mv = dev.get_vout_mv().await.unwrap_or(0);
+        source_tps_diag(((vout_mv as u32) << 16) | ((vout_sr as u32) << 8) | vout_fs as u32);
         (mode, status)
     }
 
@@ -607,7 +682,14 @@ async fn source_session(
         source_max_current(max_current_ma);
         policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
         capabilities = policy.capabilities().encode();
-        let external_vbus = vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await;
+        let external_vbus = match vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await {
+            Ok(above) => above,
+            Err(()) => {
+                source_fault(SOURCE_FAULT_VBUS_INVALID);
+                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                return;
+            }
+        };
         if !matches!(policy.handle(SourceEvent::Attach { external_vbus }), SourceAction::EnableVbus5V) {
             source_fault(SOURCE_FAULT_EXTERNAL_VBUS);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
@@ -618,6 +700,19 @@ async fn source_session(
         let tps_after = if ready { 1 } else { probe_tps(tps_i2c).await };
         source_tps_probe(tps_before, tps_after);
         if !ready {
+            source_fault(SOURCE_FAULT_SETPOINT_I2C);
+            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+            return;
+        }
+        if !configure_tps_slew(tps_i2c).await {
+            source_fault(SOURCE_FAULT_SETPOINT_I2C);
+            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+            return;
+        }
+        if apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Fpwm)
+            .await
+            .is_err()
+        {
             source_fault(SOURCE_FAULT_SETPOINT_I2C);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
             return;
@@ -647,7 +742,10 @@ async fn source_session(
         // the converter is starting. FUSB302 measures the actual USB-C VBUS
         // net, so use that comparator as the safety gate and keep U17 only as
         // diagnostic telemetry.
-        let vbus_valid = vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await;
+        let vbus_valid = matches!(
+            vbus_within_contract(&mut phy, 5_000, active_cc).await,
+            Ok(true)
+        );
         if !vbus_valid || !matches!(policy.handle(SourceEvent::VbusValid), SourceAction::SendSourceCapabilities) {
             source_fault(SOURCE_FAULT_VBUS_INVALID);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
@@ -808,10 +906,25 @@ async fn source_session(
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
                     }
+                    // send() returns after I_TXSENT, which the FUSB302B sets
+                    // only after it received the GoodCRC for the Accept.
+                    let accept_goodcrc_at = Instant::now();
                     message_id = (message_id + 1) & 7;
                     source_stage(SOURCE_STAGE_ACCEPT_SENT);
                     let Some(contract) = policy.pending_contract() else { continue };
                     if !matches!(policy.handle(SourceEvent::AcceptSent), SourceAction::ConfigureOutput { .. }) { continue }
+                    // PD R3.2 Table 7.23: wait tSrcTransition (25-35 ms)
+                    // after the Accept GoodCRC before changing VBUS or the
+                    // current-limit threshold. 30 ms leaves margin at both
+                    // ends of the window.
+                    Timer::after_millis(PD_SRC_TRANSITION_WAIT_MS).await;
+                    let transition_start = Instant::now();
+                    let settle_deadline =
+                        transition_start + Duration::from_millis(PD_SRC_SETTLE_MAX_MS);
+                    let ready_deadline =
+                        transition_start + Duration::from_millis(PD_SRC_READY_MAX_MS);
+                    let ps_rdy_deadline =
+                        accept_goodcrc_at + Duration::from_millis(PD_SRC_TRANS_REQ_MAX_MS);
                     let stepping_down = contract.voltage_mv < current_contract_mv;
                     if stepping_down
                         && apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Fpwm)
@@ -859,20 +972,35 @@ async fn source_session(
                     // register has been observed to report a small fraction of
                     // the actual output and must not fail a valid contract.
                     let mut stable = false;
-                    for _ in 0..30 {
-                        if vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await {
-                            stable = true;
+                    loop {
+                        if Instant::now() >= settle_deadline {
+                            break;
+                        }
+                        match vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await {
+                            Ok(true) => {
+                                stable = true;
+                                break;
+                            }
+                            Ok(false) | Err(()) => {}
+                        }
+                        if Instant::now() >= settle_deadline {
                             break;
                         }
                         Timer::after_millis(5).await;
                     }
-                    if stepping_down {
-                        let _ = apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Pfm).await;
-                        Timer::after_millis(5).await;
-                        stable = stable
-                            && vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await;
-                    }
-                    if stable && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy) {
+                    let tps_ready = tps_contract_ready(tps_i2c, contract.voltage_mv).await;
+                    let vbus_ready = stable
+                        && tps_ready
+                        && matches!(
+                            vbus_within_contract(&mut phy, contract.voltage_mv, active_cc).await,
+                            Ok(true)
+                        );
+                    let ready_now = Instant::now();
+                    if vbus_ready
+                        && ready_now < ready_deadline
+                        && ready_now < ps_rdy_deadline
+                        && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy)
+                    {
                         current_contract_mv = contract.voltage_mv;
                         if send(&mut phy, PD_CONTROL_PS_RDY, message_id, &[]).await.is_err() {
                             source_fault(SOURCE_FAULT_PS_RDY);
