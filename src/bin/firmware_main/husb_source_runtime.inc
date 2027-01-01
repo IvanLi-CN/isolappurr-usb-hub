@@ -417,9 +417,9 @@ async fn source_session(
             .is_ok()
     }
 
-    /// Verify the TPS55288 is enabled, has no latched fault, and still holds
-    /// the requested output setpoint before the Source asserts PS_RDY.
-    async fn tps_contract_ready(i2c: &mut HusbI2cDevice, target_mv: u16) -> bool {
+    /// Verify the TPS55288 is enabled and has no latched fault. Output voltage
+    /// confirmation is U17 INA226; this only guards the converter state.
+    async fn tps_protection_ready(i2c: &mut HusbI2cDevice) -> bool {
         use tps55288::registers::{addr, ModeBits};
         let mut dev = tps55288::Tps55288::with_address(
             &mut *i2c,
@@ -437,10 +437,7 @@ async fn source_session(
         if !ModeBits::from_bits_truncate(mode_raw).contains(ModeBits::OE) {
             return false;
         }
-        match dev.get_vout_mv().await {
-            Ok(vout_mv) => vout_mv.abs_diff(target_mv) <= 20,
-            Err(_) => false,
-        }
+        true
     }
 
     /// U17 INA226 bus-voltage register (0x02), 1.25 mV/LSB, big endian.
@@ -475,7 +472,7 @@ async fn source_session(
         monitor
             .bus_voltage_raw()
             .await
-            .map(|raw| ((u32::from(raw) * 125 + 50) / 100) as u16)
+            .map(isolapurr_firmware_core::telemetry::ina226_bus_voltage_mv)
             .map_err(|_| ())
     }
 
@@ -949,7 +946,7 @@ async fn source_session(
                     }
                     source_rail_mv(rail);
                     let _ = rail_report(tps_i2c).await;
-                    let tps_ready = tps_contract_ready(tps_i2c, contract.voltage_mv).await;
+                    let tps_ready = tps_protection_ready(tps_i2c).await;
                     let final_rail = read_rail_mv(tps_i2c).await.ok();
                     let final_rail_ok = final_rail
                         .map(|sample| rail_within_contract(sample, contract.voltage_mv))
