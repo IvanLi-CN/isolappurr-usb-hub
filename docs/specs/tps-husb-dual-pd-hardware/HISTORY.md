@@ -3,7 +3,7 @@
 ## Lifecycle / Compatibility
 
 - 作为从 `tps-fusb` 设计迭代的独立新版本建立；两个版本并存，旧版规格和网表保持原路径与原内容。
-- `tps-husb` 的固件 profile 尚未落地，不可用旧版镜像自动推断本版硬件能力。
+- `tps-husb` 的固件 profile 已接入 Fixed Source runtime；PPS 与完整 5 A / 100 W 交付仍未落地，不可用旧版镜像自动推断本版硬件能力。
 
 ## Replacements / Background
 
@@ -28,4 +28,4 @@
 
 - `./SPEC.md`
 - `./IMPLEMENTATION.md`
-- [`docs/datasheets/fusb302-source-mode-feasibility.md`](../../fusb302-source-mode-feasibility.md)
+- [`docs/fusb302-source-mode-feasibility.md`](../../fusb302-source-mode-feasibility.md)

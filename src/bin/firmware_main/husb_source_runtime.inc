@@ -51,7 +51,7 @@ async fn source_session(
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
     };
     use isolapurr_usb_hub::pd_i2c::tps55288::{
-        apply_light_load_mode, apply_setpoint, stop_output_and_enable_discharge, TpsApplyState,
+        apply_light_load_mode, apply_setpoint, TpsApplyState,
     };
     use isolapurr_usb_hub::power_config::LightLoadMode;
 
@@ -60,6 +60,25 @@ async fn source_session(
     const PD_SRC_SETTLE_MAX_MS: u64 = 275;
     const PD_SRC_READY_MAX_MS: u64 = 285;
     const PD_SRC_TRANS_REQ_MAX_MS: u64 = 325;
+
+    // Conservative first-stage board profile. 5 A / 100 W advertising needs a
+    // separately qualified board/thermal profile and stays disabled here.
+    const BOARD_CONVERSION_EFFICIENCY_PERCENT: u32 = 80;
+    const BOARD_SYSTEM_RESERVE_MW: u32 = 1_000;
+    const BOARD_CONSERVATIVE_MAX_CURRENT_MA: u16 = 3_000;
+    const BOARD_MIN_OUTPUT_BUDGET_MW: u32 = 100;
+
+    fn input_power_budget_mw() -> Option<u32> {
+        let contract =
+            isolapurr_usb_hub::pd_i2c::usbpd_adapter::input_pd_contract()?;
+        let input_mw = contract
+            .voltage_mv
+            .saturating_mul(contract.current_ma)
+            / 1_000;
+        let converted_mw = input_mw.saturating_mul(BOARD_CONVERSION_EFFICIENCY_PERCENT) / 100;
+        let budget_mw = converted_mw.saturating_sub(BOARD_SYSTEM_RESERVE_MW);
+        (budget_mw >= BOARD_MIN_OUTPUT_BUDGET_MW).then_some(budget_mw)
+    }
 
     fn source_setpoint_fault<E>(error: &tps55288::Error<E>) -> u8 {
         match error {
@@ -550,13 +569,18 @@ async fn source_session(
         ce_tps: &mut esp_hal::gpio::Output<'static>,
     ) {
         vbus_gate.set_low();
-        ce_tps.set_high();
-        let _ = apply_setpoint(
+        // Keep TPS55288 enabled while clearing OE and enabling DISCHG so
+        // VOUT actually discharges. Hard-shutdown only when the I2C path is
+        // unavailable, and then invalidate the cached TPS state because a
+        // shutdown resets the device registers.
+        if apply_setpoint(
             tps_i2c,
             tps_state,
             PowerSetpoint { output_enabled: false, discharge_enabled: true, v_out_mv: 5_000, i_lim_ma: 3_000 },
-        ).await;
-        let _ = stop_output_and_enable_discharge(tps_i2c).await;
+        ).await.is_err() {
+            ce_tps.set_high();
+            *tps_state = TpsApplyState::new();
+        }
     }
 
     async fn wait_vbus_safe0v(i2c: &mut HusbI2cDevice) -> bool {
@@ -576,21 +600,26 @@ async fn source_session(
         tps_state: &mut TpsApplyState,
         vbus_gate: &mut esp_hal::gpio::Output<'static>,
         ce_tps: &mut esp_hal::gpio::Output<'static>,
-    ) -> bool {
-        ce_tps.set_low();
-        if !wait_tps_ready(tps_i2c, ce_tps).await {
-            return false;
+        tps_before: Option<u8>,
+    ) -> Result<(), u8> {
+        let ready = wait_tps_ready(tps_i2c, ce_tps).await;
+        if let Some(before) = tps_before {
+            let after = if ready { 1 } else { probe_tps(tps_i2c).await };
+            source_tps_probe(before, after);
+        }
+        if !ready {
+            return Err(SOURCE_FAULT_SETPOINT_I2C);
         }
         if !configure_tps_slew(tps_i2c).await {
-            return false;
+            return Err(SOURCE_FAULT_SETPOINT_I2C);
         }
         if apply_light_load_mode(tps_i2c, tps_state, LightLoadMode::Fpwm)
             .await
             .is_err()
         {
-            return false;
+            return Err(SOURCE_FAULT_SETPOINT_I2C);
         }
-        if apply_setpoint(
+        if let Err(error) = apply_setpoint(
             tps_i2c,
             tps_state,
             PowerSetpoint {
@@ -601,9 +630,8 @@ async fn source_session(
             },
         )
         .await
-        .is_err()
         {
-            return false;
+            return Err(source_setpoint_fault(&error));
         }
         vbus_gate.set_high();
         let mut rail_mv: Option<u16> = None;
@@ -615,7 +643,11 @@ async fn source_session(
         }
         let (tps_mode, tps_status) = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
-        matches!(rail_mv, Some(sample) if rail_within_contract(sample, 5_000))
+        if matches!(rail_mv, Some(sample) if rail_within_contract(sample, 5_000)) {
+            Ok(())
+        } else {
+            Err(SOURCE_FAULT_VBUS_INVALID)
+        }
     }
 
     source_session_reset();
@@ -637,6 +669,7 @@ async fn source_session(
     let mut message_id = 0u8;
     let mut current_contract_mv = 5_000u16;
     let mut max_current_ma = 3_000u16;
+    let mut available_power_mw = 0u32;
     let mut capabilities = FixedPdoSet::initial().encode();
 
     loop {
@@ -729,13 +762,22 @@ async fn source_session(
         // confirmed 5 A cable the Source stays at the safe 3 A limit.
         let (cable_current_ma, plugs, vdo1, vdo2) = discover_cable(&mut phy, active_cc).await;
         source_cable(cable_current_ma, plugs, vdo1, vdo2);
-        max_current_ma = if cable_current_ma >= MAX_CURRENT_MA_5A {
+        let cable_max_current_ma = if cable_current_ma >= MAX_CURRENT_MA_5A {
             MAX_CURRENT_MA_5A
         } else {
             3_000
         };
+        max_current_ma = cable_max_current_ma.min(BOARD_CONSERVATIVE_MAX_CURRENT_MA);
         source_max_current(max_current_ma);
-        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
+        let Some(budget_mw) = input_power_budget_mw() else {
+            source_input_budget_mw(0);
+            source_fault(SOURCE_FAULT_INPUT_BUDGET);
+            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+            return;
+        };
+        available_power_mw = budget_mw;
+        source_input_budget_mw(available_power_mw);
+        policy = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw);
         capabilities = policy.capabilities().encode();
         let external_vbus = match vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await {
             Ok(above) => above,
@@ -750,49 +792,23 @@ async fn source_session(
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
             return;
         }
-        ce_tps.set_low();
-        let ready = wait_tps_ready(tps_i2c, ce_tps).await;
-        let tps_after = if ready { 1 } else { probe_tps(tps_i2c).await };
-        source_tps_probe(tps_before, tps_after);
-        if !ready {
-            source_fault(SOURCE_FAULT_SETPOINT_I2C);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
-        }
-        if !configure_tps_slew(tps_i2c).await {
-            source_fault(SOURCE_FAULT_SETPOINT_I2C);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
-        }
-        if apply_light_load_mode(tps_i2c, &mut tps_state, LightLoadMode::Fpwm)
-            .await
-            .is_err()
+        if let Err(fault) = enable_5v_output(
+            tps_i2c,
+            &mut tps_state,
+            vbus_gate,
+            ce_tps,
+            Some(tps_before),
+        )
+        .await
         {
-            source_fault(SOURCE_FAULT_SETPOINT_I2C);
+            source_fault(fault);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
             return;
         }
-        if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: 5_000, i_lim_ma: 3_000 }).await {
-            source_fault(source_setpoint_fault(&error));
-
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
-        }
-        vbus_gate.set_high();
-        let mut rail_mv: Option<u16> = None;
-        for _ in 0..40 {
-            Timer::after_millis(5).await;
-            if let Ok(sample) = read_rail_mv(tps_i2c).await {
-                rail_mv = Some(sample);
-            }
-        }
-        let (tps_mode, tps_status) = rail_report(tps_i2c).await;
-        source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
         source_stage(SOURCE_STAGE_VBUS_5V);
         // U17 INA226 on VOUT_TPS is the output-voltage confirmation source.
         // A failed or out-of-window INA226 read must never report VBUS valid.
-        let vbus_valid = matches!(rail_mv, Some(sample) if rail_within_contract(sample, 5_000));
-        if !vbus_valid || !matches!(policy.handle(SourceEvent::VbusValid), SourceAction::SendSourceCapabilities) {
+        if !matches!(policy.handle(SourceEvent::VbusValid), SourceAction::SendSourceCapabilities) {
             source_fault(SOURCE_FAULT_VBUS_INVALID);
             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
             return;
@@ -830,7 +846,6 @@ async fn source_session(
                         .unwrap_or(false)
                     {
                         source_fault(SOURCE_FAULT_HARD_RESET);
-                        let _ = policy.handle(SourceEvent::HardReset);
                         let _ = phy.set_vconn(None).await;
                         let _ = phy.set_cc_pull(active_cc, fusb302::CcPull::Open).await;
                         let _ = phy
@@ -853,19 +868,21 @@ async fn source_session(
                         let _ = phy
                             .set_interrupt_masks(InterruptMasks::new(0xff, 0xc0, 0x01))
                             .await;
-                        if !enable_5v_output(
+                        if enable_5v_output(
                             tps_i2c,
                             &mut tps_state,
                             vbus_gate,
                             ce_tps,
+                            None,
                         )
                         .await
+                        .is_err()
                         {
                             source_fault(SOURCE_FAULT_HARD_RESET);
                             disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                             return;
                         }
-                        policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
+                        policy = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw);
                         capabilities = policy.capabilities().encode();
                         message_id = 0;
                         current_contract_mv = 5_000;
@@ -917,19 +934,22 @@ async fn source_session(
                     };
                     if !attached {
                         source_fault(SOURCE_FAULT_DETACH);
-                        let _ = policy.handle(SourceEvent::Detach);
                         let _ = phy.set_vconn(None).await;
                         source_session_reset();
                         source_fault(SOURCE_FAULT_DETACH);
                         source_stage(SOURCE_STAGE_DETACHED);
                         max_current_ma = 3_000;
+                        available_power_mw = 0;
                         source_max_current(max_current_ma);
+                        source_input_budget_mw(0);
                         policy = SourcePolicy::new_with_max_current_ma(max_current_ma);
                         capabilities = policy.capabilities().encode();
                         message_id = 0;
                         current_contract_mv = 5_000;
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        if phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err() {
+                        if phy.set_host_current(fusb302::HostCurrent::Default).await.is_err()
+                            || phy.arm_toggle_detection(fusb302::ToggleMode::Source).await.is_err()
+                        {
                             source_fault(SOURCE_FAULT_CC_SETTLE);
                             return;
                         }
@@ -1141,7 +1161,10 @@ async fn source_session(
                         return;
                     }
                 }
-                _ => {}
+                SourceAction::EnableVbus5V
+                | SourceAction::ConfigureOutput { .. }
+                | SourceAction::SendPsRdy
+                | SourceAction::None => {}
             }
         }
     }

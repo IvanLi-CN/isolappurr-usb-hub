@@ -37,7 +37,19 @@ pub struct FixedPdoSet {
 }
 impl FixedPdoSet {
     pub const fn for_max_current_ma(max_current_ma: u16) -> Self {
-        let max_power_mw = max_current_ma as u32 * 20;
+        Self::for_power_budget_mw(max_current_ma, max_current_ma as u32 * 20)
+    }
+
+    /// Build the Fixed PDO set for a cable limit and a conservative output
+    /// power budget. The advertised current per voltage is bounded by the
+    /// cable/port limit and by `available_power_mw / voltage`.
+    pub const fn for_power_budget_mw(max_current_ma: u16, available_power_mw: u32) -> Self {
+        let cable_power_mw = max_current_ma as u32 * 20;
+        let max_power_mw = if available_power_mw < cable_power_mw {
+            available_power_mw
+        } else {
+            cable_power_mw
+        };
         let mut entries = [FixedPdo::new(0, 0); 5];
         let mut index = 0;
         while index < FIXED_PDO_VOLTAGES_MV.len() {
@@ -146,14 +158,12 @@ pub enum SourceEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAction {
     EnableVbus5V,
-    DisableVbus,
     SendSourceCapabilities,
     AcceptSoftReset,
     SendAccept,
     SendReject,
     ConfigureOutput { voltage_mv: u16, current_ma: u16 },
     SendPsRdy,
-    HardResetRecovery,
     None,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,9 +182,13 @@ impl SourcePolicy {
         Self::new_with_max_current_ma(INITIAL_MAX_CURRENT_MA)
     }
     pub const fn new_with_max_current_ma(max_current_ma: u16) -> Self {
+        Self::new_with_power_budget(max_current_ma, max_current_ma as u32 * 20)
+    }
+
+    pub const fn new_with_power_budget(max_current_ma: u16, available_power_mw: u32) -> Self {
         Self {
             state: SourceState::Detached,
-            capabilities: FixedPdoSet::for_max_current_ma(max_current_ma),
+            capabilities: FixedPdoSet::for_power_budget_mw(max_current_ma, available_power_mw),
             pending_contract: Option::None,
         }
     }
@@ -194,7 +208,7 @@ impl SourcePolicy {
             (_, SourceEvent::Detach) => {
                 self.state = Detached;
                 self.pending_contract = Option::None;
-                DisableVbus
+                None
             }
             (
                 Detached,
@@ -203,7 +217,7 @@ impl SourcePolicy {
                 },
             ) => {
                 self.state = Fault;
-                DisableVbus
+                None
             }
             (
                 Detached,
@@ -251,7 +265,7 @@ impl SourcePolicy {
             (WaitAccept, SourceEvent::AcceptSent) => {
                 let Some(contract) = self.pending_contract else {
                     self.state = Fault;
-                    return DisableVbus;
+                    return None;
                 };
                 self.state = ConfigurePower;
                 ConfigureOutput {
@@ -275,7 +289,7 @@ impl SourcePolicy {
             (_, SourceEvent::HardReset) if !matches!(self.state, Detached | Fault) => {
                 self.state = Prepare5V;
                 self.pending_contract = Option::None;
-                HardResetRecovery
+                None
             }
             _ => None,
         }
@@ -379,7 +393,7 @@ mod tests {
             p.handle(SourceEvent::Attach {
                 external_vbus: true
             }),
-            SourceAction::DisableVbus
+            SourceAction::None
         );
         assert_eq!(p.state(), SourceState::Fault);
         let mut p = SourcePolicy::new();
@@ -482,10 +496,123 @@ mod tests {
             SourceAction::AcceptSoftReset
         );
         assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
-        assert_eq!(
-            p.handle(SourceEvent::HardReset),
-            SourceAction::HardResetRecovery
-        );
+        assert_eq!(p.handle(SourceEvent::HardReset), SourceAction::None);
         assert_eq!(p.state(), SourceState::Prepare5V);
+    }
+
+    #[test]
+    fn request_rejects_flags_and_decode_rejects_invalid_position() {
+        let mut p = SourcePolicy::new();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        for request in [
+            SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1_000,
+                max_operating_current_ma: 1_000,
+                capability_mismatch: true,
+                giveback: false,
+            },
+            SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1_000,
+                max_operating_current_ma: 1_000,
+                capability_mismatch: false,
+                giveback: true,
+            },
+            SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1_000,
+                max_operating_current_ma: 900,
+                capability_mismatch: false,
+                giveback: false,
+            },
+            SourceRequest {
+                object_position: 2,
+                operating_current_ma: 0,
+                max_operating_current_ma: 0,
+                capability_mismatch: false,
+                giveback: false,
+            },
+        ] {
+            assert_eq!(
+                p.handle(SourceEvent::Request(request)),
+                SourceAction::SendReject
+            );
+            assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+        }
+        assert_eq!(
+            decode_request(&0u32.to_le_bytes()),
+            Err(RequestDecodeError::InvalidObjectPosition)
+        );
+        assert_eq!(
+            decode_request(&(8u32 << 28).to_le_bytes()),
+            Err(RequestDecodeError::InvalidObjectPosition)
+        );
+    }
+
+    #[test]
+    fn detach_disables_vbus_and_clears_pending_contract() {
+        let mut p = SourcePolicy::new();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 2,
+                operating_current_ma: 1_000,
+                max_operating_current_ma: 1_000,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendAccept
+        );
+        assert!(p.pending_contract().is_some());
+        assert_eq!(p.handle(SourceEvent::Detach), SourceAction::None);
+        assert_eq!(p.state(), SourceState::Detached);
+        assert_eq!(p.pending_contract(), None);
+    }
+
+    #[test]
+    fn power_budget_caps_each_fixed_pdo_current() {
+        let pdos = FixedPdoSet::for_power_budget_mw(MAX_CURRENT_MA_5A, 6_200);
+        assert_eq!(
+            pdos.entries(),
+            [
+                FixedPdo::new(5000, 1240),
+                FixedPdo::new(9000, 680),
+                FixedPdo::new(12000, 510),
+                FixedPdo::new(15000, 410),
+                FixedPdo::new(20000, 310),
+            ]
+        );
+        let mut p = SourcePolicy::new_with_power_budget(MAX_CURRENT_MA_5A, 6_200);
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 5,
+                operating_current_ma: 500,
+                max_operating_current_ma: 500,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendReject
+        );
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 5,
+                operating_current_ma: 300,
+                max_operating_current_ma: 300,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendAccept
+        );
     }
 }

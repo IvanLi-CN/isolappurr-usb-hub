@@ -29,6 +29,7 @@ pub(crate) const SOURCE_FAULT_DETACH: u8 = 10;
 pub(crate) const SOURCE_FAULT_SETPOINT_I2C: u8 = 11;
 pub(crate) const SOURCE_FAULT_SETPOINT_RANGE: u8 = 12;
 pub(crate) const SOURCE_FAULT_CC_NOT_SINK: u8 = 13;
+pub(crate) const SOURCE_FAULT_INPUT_BUDGET: u8 = 14;
 
 static SOURCE_STAGE: AtomicU8 = AtomicU8::new(SOURCE_STAGE_DETACHED);
 static SOURCE_FAULT: AtomicU8 = AtomicU8::new(SOURCE_FAULT_NONE);
@@ -56,6 +57,7 @@ static SOURCE_RX_H1: AtomicU32 = AtomicU32::new(0);
 static SOURCE_TX_H0: AtomicU32 = AtomicU32::new(0);
 static SOURCE_TX_H1: AtomicU32 = AtomicU32::new(0);
 static SOURCE_MAX_CURRENT_MA: AtomicU16 = AtomicU16::new(3000);
+static SOURCE_INPUT_BUDGET_MW: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_CURRENT_MA: AtomicU16 = AtomicU16::new(0);
 static SOURCE_CABLE_PLUGS: AtomicU8 = AtomicU8::new(0);
 static SOURCE_CABLE_VDO1: AtomicU32 = AtomicU32::new(0);
@@ -151,6 +153,10 @@ pub(crate) fn source_max_current(ma: u16) {
     SOURCE_MAX_CURRENT_MA.store(ma, Ordering::Release);
 }
 
+pub(crate) fn source_input_budget_mw(mw: u32) {
+    SOURCE_INPUT_BUDGET_MW.store(mw, Ordering::Release);
+}
+
 pub(crate) fn source_cable(current_ma: u16, plugs: u8, vdo1: u32, vdo2: u32) {
     SOURCE_CABLE_CURRENT_MA.store(current_ma, Ordering::Release);
     SOURCE_CABLE_PLUGS.store(plugs, Ordering::Release);
@@ -224,6 +230,7 @@ pub(crate) fn source_session_reset() {
     SOURCE_TPS_PROBE_BEFORE.store(0, Ordering::Release);
     SOURCE_TPS_PROBE_AFTER.store(0, Ordering::Release);
     SOURCE_MAX_CURRENT_MA.store(3000, Ordering::Release);
+    SOURCE_INPUT_BUDGET_MW.store(0, Ordering::Release);
     SOURCE_CABLE_CURRENT_MA.store(0, Ordering::Release);
     SOURCE_CABLE_PLUGS.store(0, Ordering::Release);
     SOURCE_CABLE_VDO1.store(0, Ordering::Release);
@@ -271,6 +278,7 @@ const fn source_fault_name(fault: u8) -> &'static str {
         SOURCE_FAULT_SETPOINT_I2C => "setpoint_i2c",
         SOURCE_FAULT_SETPOINT_RANGE => "setpoint_range",
         SOURCE_FAULT_CC_NOT_SINK => "cc_not_sink",
+        SOURCE_FAULT_INPUT_BUDGET => "input_budget",
         _ => "none",
     }
 }
@@ -278,15 +286,16 @@ const fn source_fault_name(fault: u8) -> &'static str {
 
 /// Write the output-PD snapshot as one JSON object.
 ///
-/// The advertised PDO list is derived from the discovered cable current so it
-/// always matches the Source_Capabilities sent on the wire.
+/// The advertised PDO list is derived from the discovered cable current and
+/// the conservative input-power budget so it always matches the
+/// Source_Capabilities sent on the wire.
 pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fmt::Result {
     use isolapurr_firmware_core::pd_source::FixedPdoSet;
     let stage = SOURCE_STAGE.load(Ordering::Acquire);
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"u17Diag\":\"0x{:08x}\",\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"inputBudgetMw\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"u17Diag\":\"0x{:08x}\",\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
@@ -294,6 +303,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_CC.load(Ordering::Acquire),
         SOURCE_ADVERTISED.load(Ordering::Acquire),
         SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire),
+        SOURCE_INPUT_BUDGET_MW.load(Ordering::Acquire),
         SOURCE_CABLE_CURRENT_MA.load(Ordering::Acquire),
         SOURCE_CABLE_PLUGS.load(Ordering::Acquire),
         SOURCE_CABLE_VDO1.load(Ordering::Acquire),
@@ -328,7 +338,10 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_TPS_DIAG.load(Ordering::Acquire),
         SOURCE_U17_DIAG.load(Ordering::Acquire),
     )?;
-    let pdos = FixedPdoSet::for_max_current_ma(SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire));
+    let pdos = FixedPdoSet::for_power_budget_mw(
+        SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire),
+        SOURCE_INPUT_BUDGET_MW.load(Ordering::Acquire),
+    );
     for (index, pdo) in pdos.entries().iter().enumerate() {
         if index > 0 {
             out.write_str(",")?;
