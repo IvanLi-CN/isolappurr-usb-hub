@@ -65,6 +65,8 @@ static SOURCE_CABLE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_RX: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_LAST_HDR: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_VCONN: AtomicU8 = AtomicU8::new(0);
+static SOURCE_VBUS_DBG: AtomicU32 = AtomicU32::new(0);
+static SOURCE_I2C_ERR: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn source_stage(stage: u8) {
     SOURCE_STAGE.store(stage, Ordering::Release);
@@ -101,6 +103,17 @@ pub(crate) fn source_tx_error(code: u8) {
 
 pub(crate) fn source_phy_status(status0: u8, status1: u8, status0a: u8, status1a: u8) {
     SOURCE_PHY_STATUS.store(u32::from_be_bytes([status0, status1, status0a, status1a]), Ordering::Release);
+}
+
+pub(crate) fn source_vbus_dbg(step: u8, above: bool, status0: u8) {
+    SOURCE_VBUS_DBG.store(
+        ((step as u32) << 24) | ((above as u32) << 16) | status0 as u32,
+        Ordering::Release,
+    );
+}
+
+pub(crate) fn source_i2c_error(code: u8) {
+    SOURCE_I2C_ERR.store(code, Ordering::Release);
 }
 
 /// Record the FUSB302 configuration registers at the point of use:
@@ -244,7 +257,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"phyStatus\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
@@ -266,7 +279,9 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_REQUEST_MA.load(Ordering::Acquire),
         SOURCE_TX.load(Ordering::Acquire),
         SOURCE_TX_ERROR.load(Ordering::Acquire),
+        SOURCE_I2C_ERR.load(Ordering::Acquire),
         SOURCE_PHY_STATUS.load(Ordering::Acquire),
+        SOURCE_VBUS_DBG.load(Ordering::Acquire),
         SOURCE_REGS_A.load(Ordering::Acquire),
         SOURCE_REGS_B.load(Ordering::Acquire),
         SOURCE_RX.load(Ordering::Acquire),

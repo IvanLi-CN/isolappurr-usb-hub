@@ -102,11 +102,14 @@ async fn source_session(
         I2C: embedded_hal_async::i2c::I2c,
     {
         if let Err(error) = phy.transmit(packet).await {
-            if matches!(error, fusb302::Error::TransmitFifoBusy) {
+            if matches!(&error, fusb302::Error::TransmitFifoBusy) {
                 let _ = phy.flush_fifos().await;
             }
-            let code = match error {
-                fusb302::Error::I2c(_) => 1,
+            let code = match &error {
+                fusb302::Error::I2c(bus) => {
+                    source_i2c_error(classify_i2c_error(bus));
+                    1
+                }
                 fusb302::Error::TransmitFifoBusy => 2,
                 fusb302::Error::Packet(_) => 4,
                 fusb302::Error::Receive(_) => 5,
@@ -306,9 +309,18 @@ async fn source_session(
                 phy.read_vbus_comparator().await,
                 Ok(fusb302::VbusComparator::AboveThreshold)
             );
-        if let Ok(status) = phy.read_status().await {
-            source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
-        }
+        let status0 = match phy.read_status().await {
+            Ok(status) => {
+                source_phy_status(status.status0, status.status1, status.status0a, status.status1a);
+                status.status0
+            }
+            Err(fusb302::Error::I2c(bus)) => {
+                source_i2c_error(classify_i2c_error(&bus));
+                0xff
+            }
+            Err(_) => 0xff,
+        };
+        source_vbus_dbg(threshold.mdac_step(), above, status0);
         let _ = phy.set_measure_cc(Some(cc)).await;
         let _ = phy.set_tx_cc(cc).await;
         // Allow the BMC switch and measure block to settle before the next PD
@@ -332,7 +344,9 @@ async fn source_session(
         // The FUSB302 VBUS comparator is quantized to 420 mV steps. Keep one
         // extra step of margin so a 5 V output sitting just above the 5.46 V
         // step does not fail the contract window and tear down the session.
-        ((upper_mv + 419) / 420).min(63) as u8
+        // Keep the upper guard within the FUSB302B recommended 21 V VBUS
+        // operating limit: step 49 is the 21.0 V comparator threshold.
+        ((upper_mv + 419) / 420).min(49) as u8
     }
 
     async fn vbus_within_contract<I2C>(
@@ -368,6 +382,20 @@ async fn source_session(
                 _ => 3,
             },
             _ => 4,
+        }
+    }
+
+    fn classify_i2c_error<E>(error: &E) -> u8
+    where
+        E: embedded_hal::i2c::Error,
+    {
+        use embedded_hal::i2c::Error as _;
+        match error.kind() {
+            embedded_hal::i2c::ErrorKind::NoAcknowledge(_) => 1,
+            embedded_hal::i2c::ErrorKind::Bus => 2,
+            embedded_hal::i2c::ErrorKind::ArbitrationLoss => 3,
+            embedded_hal::i2c::ErrorKind::Overrun => 4,
+            _ => 5,
         }
     }
 
@@ -793,6 +821,20 @@ async fn source_session(
                         source_fault(SOURCE_FAULT_SETPOINT_I2C);
                         disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
                         return;
+                    }
+                    // Large single-step boosts couple a transient into the
+                    // FUSB302 I2C link. Ramp in 2 V steps while keeping the
+                    // negotiated current limit so 20 V transitions stay inside
+                    // the PHY's operating envelope.
+                    let mut ramp_mv = current_contract_mv;
+                    while contract.voltage_mv > ramp_mv + 2_000 {
+                        ramp_mv += 2_000;
+                        if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: ramp_mv, i_lim_ma: contract.max_current_ma }).await {
+                            source_fault(source_setpoint_fault(&error));
+                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
+                            return;
+                        }
+                        Timer::after_millis(5).await;
                     }
                     if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
                         source_fault(source_setpoint_fault(&error));

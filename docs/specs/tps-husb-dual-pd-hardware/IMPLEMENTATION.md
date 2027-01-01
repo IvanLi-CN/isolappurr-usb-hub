@@ -47,8 +47,9 @@
 - **CC 方向识别**：FUSB302 Source toggle 阶段使用默认 80 µA Rp；附着后先按 BC_LVL 确认 CC 上是 Rd（5.1 kΩ）而不是 e-marker 线缆的 Ra（1 kΩ），再切换到 3 A Rp 并再次确认。此前直接在 3 A Rp 下 toggle 会把 Ra 电压抬到约 0.33 V 并被误判为 Rd，固件因此在 e-marker 线缆的 VCONN CC 上广播 PD，永远收不到 GoodCRC。
 - **VBUS 判断**：`VBUS_TPS` 在变换器停机后可能因残存电荷保持高电平，输出有效性以 FUSB302 的 VBUS comparator 为准；U17 INA226 的 bus-voltage 寄存器在板上读数与 LoadLynx 实测不一致（5 V 时约 0.45 V），只作为诊断遥测，不能作为 PS_RDY 门限。
 - **合同电压窗口**：发送 PS_RDY 前要求 VBUS 同时高于目标电压的约 95% 下限并低于约 105% 上限；降压转换（如 20 V → 5 V）先把 TPS55288 切到 FPWM 使其吸收输出电容电荷，VBUS 进入目标窗口后再恢复 PFM 并发送 PS_RDY，避免无负载时 VBUS 长时间停留在旧电压。
+- **20 V 升压斜坡**：TPS55288 从低电压单步跳到 15/20 V 会在 FUSB302 I2C 上产生瞬态错误（`i2cErr=5`、VBUS 状态读取失败），导致 `vbus_invalid` 或 `ps_rdy` 失败；改为按 2 V 步进、每步等待 5 ms 后，5→20 V、9→20 V、12→20 V、15→20 V 均能稳定建立 20 V 合同。上限比较器限制在 FUSB302B 推荐 21 V 以内的 step 49（21.0 V）。
 - **Source_Capabilities 重发**：只在 Advertise/WaitRequest 阶段周期性重发；进入 Ready 后不再主动重发，避免 Sink 反复重新 Request 造成合同循环。
-- **LoadLynx 实测（空载协议）**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 的 `fixed_pdos`（线缆未识别时 3 A，识别 5 A 线缆后 5 A）；逐个请求 pos 2..5 均建立对应合同（9/12/15/20 V，5000 mA），空载 sink 读数约 9.47/12.39/15.41/20.37 V；5 V 合同空载读数约 5.43-5.49 V，需确认 LoadLynx 空载测量偏置或源端空载行为；20 V → 5 V 无负载降压可回到 5 V 窗口并恢复 5 V 合同；全程 Source `fault=none`、`restarts=0`。未做带载测试。
+- **LoadLynx 实测（空载协议）**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 的 `fixed_pdos`（线缆未识别时 3 A，识别 5 A 线缆后 5 A）；逐个请求 5/9/12/15/20 V（500 mA 请求）均建立对应合同；多轮 5↔20 V 与 9/12/15→20 V 切换均 `contract_ready`，Source `fault=none`、`restarts=0`、`i2cErr=0`，LoadLynx `enable=false`（未使能负载）。空载 sink 读数约 5.43-5.46 V、9.45 V、12.38 V、15.40 V、20.20-20.31 V；未做带载测试。
 - **5 A 线缆发现**：附着后在非 Rd 的 CC 上开启 VCONN，向 SOP' 发送 SVID `0xFF00` 的 Structured VDM Discover Identity；当前 6 A 线缆的 SOP' 返回 Cable VDO `0x00080050`（Vbus Current Handling Capability = 5 A）。未发现 SOP'' 响应时按 PD 一致性测试 `TD.PD.SRC3.E22` 的 SOP' 判定接受 5 A；若 SOP'' 有响应则要求其也报告 5 A，否则回退 3 A。线缆未响应时回退 3 A。
 - **5 A 协议合同**：LoadLynx `/api/v1/pd` 返回 5/9/12/15/20 V 各 `max_ma=5000`；逐个请求 pos 2..5 的 5 A 合同均建立（`contract_ma=5000`）。当前阶段不做带载测试，输入保持默认 9 V PPS 1 A；5 A 输出能力受输入功率预算限制，输入预算门控尚未实现。
 - **输入预算缺口**：当前 5 A 广告只依据线缆发现，尚未按输入合同功率裁剪 PDO；默认 9 V PPS 1 A 输入不能维持 5 A 输出，输入源最高仅 20 V / 3 A（60 W），因此 20 V / 5 A 满载 100 W 未测。
