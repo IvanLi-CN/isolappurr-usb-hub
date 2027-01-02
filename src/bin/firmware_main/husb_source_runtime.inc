@@ -53,6 +53,7 @@ async fn source_session(
         source_header, update_rail_sample, SourceAction, SourceEvent, SourcePolicy, SourceState,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
+        PD_SRC_CAPS_RETRY_MAX, PD_SRC_SEND_SOURCE_CAP_MS, PD_SRC_SENDER_RESPONSE_MAX_MS,
         PD_SRC_SETTLE_MAX_MS, PD_SRC_TRANSITION_WAIT_MS, SOURCE_RAMP_STEP_DELAY_MS,
     };
     use isolapurr_usb_hub::pd_i2c::tps55288::{
@@ -195,14 +196,16 @@ async fn source_session(
     where
         I2C: embedded_hal_async::i2c::I2c,
     {
-        for _ in 0..3 {
+        for attempt in 0..PD_SRC_CAPS_RETRY_MAX {
             if send_source_capabilities(phy, message_id, capabilities)
                 .await
                 .is_ok()
             {
                 return true;
             }
-            Timer::after_millis(20).await;
+            if attempt + 1 < PD_SRC_CAPS_RETRY_MAX {
+                Timer::after_millis(PD_SRC_SEND_SOURCE_CAP_MS).await;
+            }
         }
         false
     }
@@ -410,17 +413,53 @@ async fn source_session(
             &mut *i2c,
             isolapurr_usb_hub::telemetry::hardware::INA226_U17_ADDR_7BIT,
         );
-        let u17_config = monitor.configuration_raw().await.unwrap_or(0xffff);
-        let u17_bus = monitor.bus_voltage_raw().await.unwrap_or(0xffff);
+        let u17_config = match monitor.configuration_raw().await {
+            Ok(value) => value,
+            Err(error) => {
+                source_i2c_error(classify_i2c_error(&error));
+                0xffff
+            }
+        };
+        let u17_bus = match monitor.bus_voltage_raw().await {
+            Ok(value) => value,
+            Err(error) => {
+                source_i2c_error(classify_i2c_error(&error));
+                0xffff
+            }
+        };
         source_u17_diag(((u17_config as u32) << 16) | u17_bus as u32);
         let mut dev = tps55288::Tps55288::with_address(
             &mut *i2c,
             isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
         );
-        let mode = dev.read_reg(tps55288::registers::addr::MODE).await.unwrap_or(0xff);
-        let vout_fs = dev.read_reg(tps55288::registers::addr::VOUT_FS).await.unwrap_or(0xff);
-        let vout_sr = dev.read_reg(tps55288::registers::addr::VOUT_SR).await.unwrap_or(0xff);
-        let vout_mv = dev.get_vout_mv().await.unwrap_or(0);
+        let mode = match dev.read_reg(tps55288::registers::addr::MODE).await {
+            Ok(value) => value,
+            Err(error) => {
+                record_tps_error(&error);
+                0xff
+            }
+        };
+        let vout_fs = match dev.read_reg(tps55288::registers::addr::VOUT_FS).await {
+            Ok(value) => value,
+            Err(error) => {
+                record_tps_error(&error);
+                0xff
+            }
+        };
+        let vout_sr = match dev.read_reg(tps55288::registers::addr::VOUT_SR).await {
+            Ok(value) => value,
+            Err(error) => {
+                record_tps_error(&error);
+                0xff
+            }
+        };
+        let vout_mv = match dev.get_vout_mv().await {
+            Ok(value) => value,
+            Err(error) => {
+                record_tps_error(&error);
+                0
+            }
+        };
         source_tps_diag(((vout_mv as u32) << 16) | ((vout_sr as u32) << 8) | vout_fs as u32);
         mode
     }
@@ -478,6 +517,7 @@ async fn source_session(
     {
         let _ = phy.set_vconn(None).await;
         source_fault(fault);
+        source_contract(0, 0);
         disable(tps_i2c, tps_state, vbus_gate, ce_tps).await;
     }
 
@@ -539,11 +579,11 @@ async fn source_session(
             // successful INA226 sample may confirm VBUS.
             update_rail_sample(&mut rail_mv, read_rail_mv(tps_i2c).await);
         }
-        let (tps_ready, tps_status) = tps_protection_ready(tps_i2c).await;
+        let (tps_protection, tps_status) = tps_protection_ready(tps_i2c).await;
         let tps_mode = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
-        if !tps_ready {
-            return Err(SOURCE_FAULT_SETPOINT_RANGE);
+        if let Err(fault) = tps_protection {
+            return Err(fault);
         }
         if last_rail_sample_accepts_5v(rail_mv) {
             Ok(())
@@ -679,7 +719,7 @@ async fn source_session(
         source_cable(cable_current_ma, cable_vdo.unwrap_or(0));
         // First-stage profile caps all PDOs at 3 A. A discovered 5 A cable is
         // recorded, but 5 A advertising stays disabled until board qualification.
-        max_current_ma = board_max_current_ma(cable_current_ma);
+        max_current_ma = board_max_current_ma();
         source_max_current(max_current_ma);
         let Some(budget_mw) = current_input_power_budget_mw() else {
             source_input_budget_mw(0);
@@ -721,12 +761,14 @@ async fn source_session(
         // A sink may still be bringing up its PD receiver when VBUS first
         // becomes valid. Keep the 5 V source alive and repeat the initial
         // capabilities message with the same MessageID until GoodCRC arrives.
-        let mut capabilities_sent =
+        let capabilities_sent =
             send_capabilities_with_retry(&mut phy, &mut message_id, &capabilities).await;
+        let mut capabilities_sent_at = None;
         if capabilities_sent {
             source_advertised(5);
             source_stage(SOURCE_STAGE_ADVERTISED);
             source_fault(SOURCE_FAULT_NONE);
+            capabilities_sent_at = Some(Instant::now());
         }
 
         let mut idle_ms = 0u16;
@@ -735,12 +777,26 @@ async fn source_session(
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
                     Timer::after_millis(5).await;
-                    if phy
+                    let received_hard_reset = phy
                         .read_register(fusb302::Register::Status0A)
                         .await
                         .map(|value| value & 1 != 0)
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    let send_hard_reset = !received_hard_reset
+                        && matches!(policy.state(), SourceState::AdvertiseCapabilities)
+                        && match capabilities_sent_at {
+                            Some(sent_at) => {
+                                sent_at.elapsed()
+                                    >= Duration::from_millis(PD_SRC_SENDER_RESPONSE_MAX_MS)
+                            }
+                            None => true,
+                        };
+                    if send_hard_reset
+                        && phy.transmit_hard_reset().await.is_err()
                     {
+                        fail_and_return!(SOURCE_FAULT_HARD_RESET);
+                    }
+                    if received_hard_reset || send_hard_reset {
                         source_fault(SOURCE_FAULT_HARD_RESET);
                         let _ = phy.set_vconn(None).await;
                         let _ = phy.set_cc_pull(active_cc, fusb302::CcPull::Open).await;
@@ -841,6 +897,7 @@ async fn source_session(
                         source_advertised(5);
                         source_stage(SOURCE_STAGE_ADVERTISED);
                         source_fault(SOURCE_FAULT_NONE);
+                        capabilities_sent_at = Some(Instant::now());
                         idle_ms = 0;
                         continue;
                     }
@@ -873,21 +930,6 @@ async fn source_session(
                             return;
                         }
                         break;
-                    }
-                    // Source_Capabilities is a periodic broadcast while the
-                    // source waits for the sink's Request message. A lost
-                    // GoodCRC is not a regulator fault.
-                    if matches!(policy.state(), SourceState::AdvertiseCapabilities) {
-                        if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
-                            .await
-                            .is_ok()
-                        {
-                            if !capabilities_sent {
-                                capabilities_sent = true;
-                                source_advertised(5);
-                                source_stage(SOURCE_STAGE_ADVERTISED);
-                            }
-                        }
                     }
                     continue;
                 }
@@ -934,6 +976,7 @@ async fn source_session(
                     {
                         fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
+                    capabilities_sent_at = Some(Instant::now());
                 }
                 SourceAction::AcceptSoftReset => {
                     // PD R3.2 6.7.1.1: receiving Soft_Reset resets the
@@ -949,6 +992,7 @@ async fn source_session(
                     {
                         fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
+                    capabilities_sent_at = Some(Instant::now());
                     source_advertised(5);
                     source_stage(SOURCE_STAGE_ADVERTISED);
                 }
@@ -999,7 +1043,6 @@ async fn source_session(
                     if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: target_mv, i_lim_ma: target_ma }).await {
                         fail_and_return!(source_setpoint_fault(&error));
                     }
-                    source_contract(target_mv, target_ma);
                     source_stage(SOURCE_STAGE_POWER_CONFIGURED);
                     if !matches!(policy.handle(SourceEvent::PowerConfigured), SourceAction::None) { continue }
                     let mut rail = 0u16;
@@ -1024,7 +1067,7 @@ async fn source_session(
                         }
                         Timer::after_millis(5).await;
                     }
-                    let (tps_ready, tps_status) = tps_protection_ready(tps_i2c).await;
+                    let (tps_protection, tps_status) = tps_protection_ready(tps_i2c).await;
                     let tps_mode = rail_report(tps_i2c).await;
                     source_rail(rail, tps_mode, tps_status);
                     let final_rail = read_rail_mv(tps_i2c).await.ok();
@@ -1034,9 +1077,8 @@ async fn source_session(
                     if let Some(sample) = final_rail {
                         source_rail_mv(sample);
                     }
-                    let vbus_ready = stable
-                        && tps_ready
-                        && final_rail_ok;
+                    let tps_fault = tps_protection.err();
+                    let vbus_ready = stable && tps_fault.is_none() && final_rail_ok;
                     let ready_now = Instant::now();
                     let ready_elapsed_ms = ready_now.duration_since(transition_start).as_millis();
                     let ps_rdy_elapsed_ms = ready_now.duration_since(accept_goodcrc_at).as_millis();
@@ -1047,14 +1089,15 @@ async fn source_session(
                     )
                         && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy)
                     {
-                        current_contract_mv = target_mv;
                         if send(&mut phy, PD_CONTROL_PS_RDY, message_id, &[]).await.is_err() {
                             fail_and_return!(SOURCE_FAULT_PS_RDY);
                         }
                         message_id = (message_id + 1) & 7;
+                        current_contract_mv = target_mv;
+                        source_contract(target_mv, target_ma);
                         source_stage(SOURCE_STAGE_CONTRACT_READY);
                     } else {
-                        fail_and_return!(SOURCE_FAULT_VBUS_INVALID);
+                        fail_and_return!(tps_fault.unwrap_or(SOURCE_FAULT_VBUS_INVALID));
                     }
                 }
                 SourceAction::EnableVbus5V

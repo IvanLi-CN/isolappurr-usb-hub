@@ -13,6 +13,9 @@ pub const PD_SRC_TRANSITION_WAIT_MS: u64 = 30;
 pub const PD_SRC_SETTLE_MAX_MS: u64 = 275;
 pub const PD_SRC_READY_MAX_MS: u64 = 285;
 pub const PD_SRC_TRANS_REQ_MAX_MS: u64 = 325;
+pub const PD_SRC_SENDER_RESPONSE_MAX_MS: u64 = 30;
+pub const PD_SRC_SEND_SOURCE_CAP_MS: u64 = 150;
+pub const PD_SRC_CAPS_RETRY_MAX: u8 = 3;
 pub const PD_DATA_SOURCE_CAPABILITIES: u8 = 1;
 pub const PD_DATA_REQUEST: u8 = 2;
 pub const PD_CONTROL_ACCEPT: u8 = 3;
@@ -166,14 +169,10 @@ pub fn cable_current_ma(cable_vdo: Option<u32>) -> u16 {
 }
 
 /// Apply the conservative first-stage board cap to a discovered cable limit.
-/// A cable without a 5 A e-marker still gets the USB Type-C 3 A default.
-pub fn board_max_current_ma(cable_current_ma: u16) -> u16 {
-    let cable_limit = if cable_current_ma >= MAX_CURRENT_MA_5A {
-        MAX_CURRENT_MA_5A
-    } else {
-        CABLE_CURRENT_3A_MA
-    };
-    cable_limit.min(BOARD_CONSERVATIVE_MAX_CURRENT_MA)
+/// The first-stage profile caps every PDO at 3 A regardless of cable rating;
+/// 5 A advertising is a later board-qualification profile.
+pub fn board_max_current_ma() -> u16 {
+    BOARD_CONSERVATIVE_MAX_CURRENT_MA
 }
 
 /// Return the next intermediate setpoint for a large upward voltage change.
@@ -219,7 +218,7 @@ pub const fn source_header(message_type: u8, message_id: u8, data_objects: u8) -
     (message_type as u16 & 0x1f)
         | (1 << 5)
         | (1 << 6)
-        | (1 << 8)
+        | (1 << 7)
         | ((message_id as u16 & 0x7) << 9)
         | ((data_objects as u16 & 0x7) << 12)
 }
@@ -426,7 +425,7 @@ mod tests {
     }
     #[test]
     fn source_capabilities_header_is_pd20_source_dfp_with_five_objects() {
-        assert_eq!(source_header(PD_DATA_SOURCE_CAPABILITIES, 0, 5), 0x5161);
+        assert_eq!(source_header(PD_DATA_SOURCE_CAPABILITIES, 0, 5), 0x50e1);
     }
 
     #[test]
@@ -882,9 +881,7 @@ mod tests {
         assert_eq!(cable_current_ma(None), 0);
         assert_eq!(cable_current_ma(Some(five_amp_vdo)), 5_000);
         assert_eq!(cable_current_ma(Some(three_amp_vdo)), 3_000);
-        assert_eq!(board_max_current_ma(0), 3_000);
-        assert_eq!(board_max_current_ma(3_000), 3_000);
-        assert_eq!(board_max_current_ma(5_000), 3_000);
+        assert_eq!(board_max_current_ma(), 3_000);
     }
 
     #[test]

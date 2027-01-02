@@ -1,6 +1,8 @@
 /// Minimal console used before a profile can safely instantiate its runtime.
-/// It intentionally exposes only identity/diagnostics and never touches any
-/// power, route, EEPROM, or PD controller.
+/// When `matched` is false it exposes only identity/diagnostics and never
+/// touches power, route, EEPROM, or a PD controller. When `matched` is true
+/// (verified `tps-husb`), it also serves input PD contract methods, including
+/// `input.pd_set`/`pd_clear`/`pd_reset` writes.
 #[cfg(feature = "net_http")]
 async fn safe_mismatch_console(
     mut usb: UsbSerialJtag<'static, esp_hal::Async>,
@@ -352,9 +354,9 @@ async fn husb311_input_runtime_task(
 
 /// Serve the `input.pd_*` JSONL methods.
 ///
-/// `allow_write` is false in the safe mismatch console, which may inspect the
-/// port but must not change a PD target: a mutating method returns `false` so
-/// the caller's `safe_mismatch` refusal answers it.
+/// `allow_write` is true only for the verified `tps-husb` console. In the safe
+/// mismatch console it is false, so a mutating method returns `false` and the
+/// caller's `safe_mismatch` refusal answers it.
 ///
 /// Returns true when the method was an `input.pd_*` request, so the caller
 /// stops before the diagnostics-only handling.

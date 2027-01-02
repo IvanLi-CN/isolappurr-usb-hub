@@ -24,6 +24,15 @@ where
     }
 }
 
+fn record_tps_error<E>(error: &tps55288::Error<E>)
+where
+    E: embedded_hal::i2c::Error,
+{
+    if let tps55288::Error::I2c(bus) = error {
+        source_i2c_error(classify_i2c_error(bus));
+    }
+}
+
 async fn probe_tps(i2c: &mut HusbI2cDevice) -> u8 {
     let mut dev = tps55288::Tps55288::with_address(
         &mut *i2c,
@@ -54,27 +63,35 @@ async fn configure_tps_slew(i2c: &mut HusbI2cDevice) -> bool {
 /// confirmation is U17 INA226; this only guards the converter state. Returns
 /// the raw STATUS value because the fault bits are read-clear and must be
 /// reused by the diagnostic snapshot instead of being read a second time.
-async fn tps_protection_ready(i2c: &mut HusbI2cDevice) -> (bool, u8) {
+async fn tps_protection_ready(i2c: &mut HusbI2cDevice) -> (Result<(), u8>, u8) {
     use tps55288::registers::{addr, ModeBits, StatusBits};
     let mut dev = tps55288::Tps55288::with_address(
         &mut *i2c,
         isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
     );
-    let Ok(status_bits) = dev.read_status_raw().await else {
-        return (false, 0xff);
+    let status_bits = match dev.read_status_raw().await {
+        Ok(bits) => bits,
+        Err(error) => {
+            record_tps_error(&error);
+            return (Err(SOURCE_FAULT_SETPOINT_I2C), 0xff);
+        }
     };
     let status = status_bits.bits();
     let fault_mask = (StatusBits::SCP | StatusBits::OCP | StatusBits::OVP).bits();
     if status & fault_mask != 0 {
-        return (false, status);
+        return (Err(SOURCE_FAULT_TPS_PROTECTION), status);
     }
-    let Ok(mode_raw) = dev.read_reg(addr::MODE).await else {
-        return (false, status);
+    let mode_raw = match dev.read_reg(addr::MODE).await {
+        Ok(value) => value,
+        Err(error) => {
+            record_tps_error(&error);
+            return (Err(SOURCE_FAULT_SETPOINT_I2C), status);
+        }
     };
     if !ModeBits::from_bits_truncate(mode_raw).contains(ModeBits::OE) {
-        return (false, status);
+        return (Err(SOURCE_FAULT_TPS_PROTECTION), status);
     }
-    (true, status)
+    (Ok(()), status)
 }
 
 /// U17 INA226 bus-voltage register (0x02), 1.25 mV/LSB, big endian.

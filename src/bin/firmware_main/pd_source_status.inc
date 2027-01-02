@@ -31,6 +31,7 @@ pub(crate) const SOURCE_FAULT_SETPOINT_RANGE: u8 = 12;
 pub(crate) const SOURCE_FAULT_CC_NOT_SINK: u8 = 13;
 pub(crate) const SOURCE_FAULT_INPUT_BUDGET: u8 = 14;
 pub(crate) const SOURCE_FAULT_PROTOCOL: u8 = 15;
+pub(crate) const SOURCE_FAULT_TPS_PROTECTION: u8 = 16;
 
 static SOURCE_STAGE: AtomicU8 = AtomicU8::new(SOURCE_STAGE_DETACHED);
 static SOURCE_FAULT: AtomicU8 = AtomicU8::new(SOURCE_FAULT_NONE);
@@ -275,6 +276,7 @@ const fn source_fault_name(fault: u8) -> &'static str {
         SOURCE_FAULT_CC_NOT_SINK => "cc_not_sink",
         SOURCE_FAULT_INPUT_BUDGET => "input_budget",
         SOURCE_FAULT_PROTOCOL => "protocol",
+        SOURCE_FAULT_TPS_PROTECTION => "tps_protection",
         _ => "none",
     }
 }
