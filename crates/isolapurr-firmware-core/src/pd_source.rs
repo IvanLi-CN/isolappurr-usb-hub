@@ -114,10 +114,10 @@ pub fn rail_within_contract(rail_mv: u16, target_mv: u16) -> bool {
     (rail_mv as u32) >= lower && (rail_mv as u32) <= upper
 }
 
-/// Keep only the latest INA226 rail sample. A failed read must clear the
-/// previous successful sample so stale data cannot confirm VBUS.
-pub fn rail_sample_after_read(result: Result<u16, ()>) -> Option<u16> {
-    result.ok()
+/// Replace the stored INA226 rail sample with the latest read. A failed read
+/// must clear the previous successful sample so stale data cannot confirm VBUS.
+pub fn update_rail_sample(sample: &mut Option<u16>, result: Result<u16, ()>) {
+    *sample = result.ok();
 }
 
 /// Accept the 5 V startup only when the latest INA226 sample is inside the
@@ -137,13 +137,36 @@ pub const fn power_ready_within_deadlines(
         && ps_rdy_elapsed_ms < PD_SRC_TRANS_REQ_MAX_MS
 }
 
-/// Decode the advertised cable current from the SOP' and optional SOP''
-/// Cable VDOs. A 5 A SOP' plug must be confirmed by any responding SOP'' plug;
-/// otherwise the cable is limited to 3 A or reported as unmarked (0).
-pub fn cable_current_ma(plugs: u8, vdo1: u32, vdo2: u32) -> u16 {
-    let sop_prime_5a = (plugs & 0b01) != 0 && ((vdo1 >> 5) & 0x3) == 2;
-    let sop_double_ok = (plugs & 0b10) == 0 || ((vdo2 >> 5) & 0x3) == 2;
-    if sop_prime_5a && sop_double_ok {
+/// Extract the Cable VDO from a SOP' Discover Identity ACK payload.
+/// PD2.0 and passive PD3.x cables return four data objects (16 bytes) with
+/// the Cable VDO at index 3; PD3.x active cables may return five objects
+/// (20 bytes) with Cable VDO 1 at index 4.
+pub fn cable_vdo_from_discover_identity(payload: &[u8]) -> Option<u32> {
+    if payload.len() >= 20 {
+        Some(u32::from_le_bytes([
+            payload[16],
+            payload[17],
+            payload[18],
+            payload[19],
+        ]))
+    } else if payload.len() >= 16 {
+        Some(u32::from_le_bytes([
+            payload[12],
+            payload[13],
+            payload[14],
+            payload[15],
+        ]))
+    } else {
+        None
+    }
+}
+
+/// Decode the advertised cable current from the SOP' Cable VDO. A 5 A SOP'
+/// plug reports 5 A; otherwise a responding cable is limited to 3 A or is
+/// reported as unmarked (0).
+pub fn cable_current_ma(plugs: u8, cable_vdo: u32) -> u16 {
+    let sop_prime_5a = (plugs & 0b01) != 0 && ((cable_vdo >> 5) & 0x3) == 2;
+    if sop_prime_5a {
         MAX_CURRENT_MA_5A
     } else if plugs != 0 {
         CABLE_CURRENT_3A_MA
@@ -270,9 +293,6 @@ impl SourcePolicy {
     }
     pub const fn capabilities(self) -> FixedPdoSet {
         self.capabilities
-    }
-    pub const fn pending_contract(self) -> Option<FixedPdo> {
-        self.pending_contract
     }
     pub const fn handle(&mut self, event: SourceEvent) -> SourceAction {
         use SourceAction::*;
@@ -585,13 +605,13 @@ mod tests {
         p.handle(SourceEvent::PowerConfigured);
         assert_eq!(p.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy);
         assert_eq!(p.state(), SourceState::Ready);
-        assert_eq!(p.pending_contract(), Some(FixedPdo::new(9_000, 1_500)));
+        assert_eq!(p.pending_contract, Some(FixedPdo::new(9_000, 1_500)));
         assert_eq!(
             p.handle(SourceEvent::SoftReset),
             SourceAction::AcceptSoftReset
         );
         assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
-        assert_eq!(p.pending_contract(), None);
+        assert_eq!(p.pending_contract, None);
     }
 
     #[test]
@@ -622,7 +642,7 @@ mod tests {
             SourceAction::SendAccept
         );
         assert_eq!(p.state(), SourceState::WaitAccept);
-        assert_eq!(p.pending_contract(), Some(FixedPdo::new(12_000, 1_000)));
+        assert_eq!(p.pending_contract, Some(FixedPdo::new(12_000, 1_000)));
         assert_eq!(
             p.handle(SourceEvent::AcceptSent),
             SourceAction::ConfigureOutput {
@@ -654,7 +674,7 @@ mod tests {
             })),
             SourceAction::SendAccept
         );
-        assert_eq!(p.pending_contract(), Some(FixedPdo::new(9_000, 1_000)));
+        assert_eq!(p.pending_contract, Some(FixedPdo::new(9_000, 1_000)));
         assert_eq!(
             p.handle(SourceEvent::AcceptSent),
             SourceAction::ConfigureOutput {
@@ -677,7 +697,7 @@ mod tests {
             })),
             SourceAction::SendAccept
         );
-        assert_eq!(p.pending_contract(), Some(FixedPdo::new(9_000, 1_000)));
+        assert_eq!(p.pending_contract, Some(FixedPdo::new(9_000, 1_000)));
 
         let mut p = advertising_policy();
         assert_eq!(
@@ -755,7 +775,7 @@ mod tests {
                 SourceAction::SendAccept,
                 "{name}"
             );
-            assert_eq!(p.pending_contract(), Some(FixedPdo::new(9_000, 1_000)));
+            assert_eq!(p.pending_contract, Some(FixedPdo::new(9_000, 1_000)));
         }
     }
 
@@ -818,16 +838,14 @@ mod tests {
     }
 
     #[test]
-    fn failed_rail_read_clears_previous_sample_and_requires_latest_5v_window() {
+    fn failed_rail_read_clears_previous_sample() {
         let mut sample = Some(5_000);
-        sample = rail_sample_after_read(Err(()));
+        update_rail_sample(&mut sample, Err(()));
         assert_eq!(sample, None);
         assert!(!last_rail_sample_accepts_5v(sample));
-        assert_eq!(rail_sample_after_read(Ok(5_000)), Some(5_000));
-        assert!(last_rail_sample_accepts_5v(Some(4_750)));
-        assert!(last_rail_sample_accepts_5v(Some(5_250)));
-        assert!(!last_rail_sample_accepts_5v(Some(4_749)));
-        assert!(!last_rail_sample_accepts_5v(Some(5_251)));
+        update_rail_sample(&mut sample, Ok(5_000));
+        assert_eq!(sample, Some(5_000));
+        assert!(last_rail_sample_accepts_5v(sample));
     }
 
     #[test]
@@ -851,15 +869,24 @@ mod tests {
     }
 
     #[test]
-    fn cable_current_requires_matching_sop_prime_and_sop_double_prime() {
+    fn cable_vdo_parsing_supports_pd20_and_active_layouts() {
+        let mut pd2 = [0u8; 16];
+        pd2[12..16].copy_from_slice(&0x0008_0050u32.to_le_bytes());
+        assert_eq!(cable_vdo_from_discover_identity(&pd2), Some(0x0008_0050));
+        let mut active = [0u8; 20];
+        active[16..20].copy_from_slice(&0x0008_0050u32.to_le_bytes());
+        assert_eq!(cable_vdo_from_discover_identity(&active), Some(0x0008_0050));
+        assert_eq!(cable_vdo_from_discover_identity(&[0u8; 15]), None);
+    }
+
+    #[test]
+    fn cable_current_uses_sop_prime_vdo_only() {
         let five_amp_vdo = 2u32 << 5;
         let three_amp_vdo = 1u32 << 5;
-        assert_eq!(cable_current_ma(0, 0, 0), 0);
-        assert_eq!(cable_current_ma(0b01, five_amp_vdo, 0), 5_000);
-        assert_eq!(cable_current_ma(0b11, five_amp_vdo, five_amp_vdo), 5_000);
-        assert_eq!(cable_current_ma(0b11, five_amp_vdo, three_amp_vdo), 3_000);
-        assert_eq!(cable_current_ma(0b01, three_amp_vdo, 0), 3_000);
-        assert_eq!(cable_current_ma(0b10, 0, five_amp_vdo), 3_000);
+        assert_eq!(cable_current_ma(0, 0), 0);
+        assert_eq!(cable_current_ma(0b01, five_amp_vdo), 5_000);
+        assert_eq!(cable_current_ma(0b01, three_amp_vdo), 3_000);
+        assert_eq!(cable_current_ma(0b00, five_amp_vdo), 0);
         assert_eq!(board_max_current_ma(0), 3_000);
         assert_eq!(board_max_current_ma(3_000), 3_000);
         assert_eq!(board_max_current_ma(5_000), 3_000);

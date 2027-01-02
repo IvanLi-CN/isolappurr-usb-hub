@@ -159,9 +159,10 @@ IsolaPurr USB Hub 是一个带 USB‑C 上行口、一个 USB‑C 下行口和�
   （`board_tps_sw`、`board_tps_fusb`、`board_tps_husb`）必须显式选择，
   不能使用不带 profile 的裸 `cargo build`。
 - 固件本地验证：`just firmware-check`
-  - 该命令会运行 ESP 固件 build、共享 firmware core host tests，以及 host tools tests。
+  - 该命令会运行 ESP 固件 build、共享 firmware core host tests、FUSB302 driver host tests（默认与 async），以及 host tools tests。
   - 根目录 `cargo test` 不是当前仓库的固件测试入口；默认目标是 `xtensa-esp32s3-none-elf`，该目标不提供 Rust 标准 test harness。
 - 只跑共享纯逻辑测试：`just firmware-core-test`
+- 只跑 FUSB302 驱动测试：`just fusb302-test`
 - Local USB 烧录 + 串口监视（推荐）：`just flash-monitor`
   - 由项目内 `isolapurr-desktop` CLI 执行；`.esp32-port` 是 owner-confirmed 端口与身份偏好缓存。
   - 常规烧录前会通过 JSONL `info` 校验 `device_id` / `mac`，只写 app `.bin` 到 `0x10000`；全新硬件或下载模式可先 `just select-port` 再 `just flash` 做一次未识别 bootstrap 烧录，用 ELF 写入 bootloader、partition table 和 app。

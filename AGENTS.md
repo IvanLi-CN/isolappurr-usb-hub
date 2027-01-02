@@ -39,6 +39,7 @@
 
 - `just firmware-check`
 - `just firmware-core-test`
+- `just fusb302-test`
 - `just host-tools-test`
 - `just web-check`
 - `just desktop-agent-build`

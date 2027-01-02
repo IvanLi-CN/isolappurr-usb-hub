@@ -47,10 +47,10 @@ async fn source_session(
     use fusb302::InterruptMasks;
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
-        board_max_current_ma, cable_current_ma, decode_request, input_power_budget_mw,
-        last_rail_sample_accepts_5v, next_ramp_setpoint_mv, power_ready_within_deadlines,
-        rail_sample_after_read, rail_within_contract, source_header, SourceAction, SourceEvent,
-        SourcePolicy, SourceState,
+        board_max_current_ma, cable_current_ma, cable_vdo_from_discover_identity,
+        decode_request, input_power_budget_mw, last_rail_sample_accepts_5v,
+        next_ramp_setpoint_mv, power_ready_within_deadlines, rail_within_contract,
+        source_header, update_rail_sample, SourceAction, SourceEvent, SourcePolicy, SourceState,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
         PD_SRC_SETTLE_MAX_MS, PD_SRC_TRANSITION_WAIT_MS, SOURCE_RAMP_STEP_DELAY_MS,
@@ -187,6 +187,26 @@ async fn source_session(
         Ok(())
     }
 
+    async fn send_capabilities_with_retry<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        message_id: &mut u8,
+        capabilities: &[u8],
+    ) -> bool
+    where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        for _ in 0..3 {
+            if send_source_capabilities(phy, message_id, capabilities)
+                .await
+                .is_ok()
+            {
+                return true;
+            }
+            Timer::after_millis(20).await;
+        }
+        false
+    }
+
     /// PD2 header for a Cable Plug message (SOP'/SOP''): the power-role and
     /// data-role bits are the cable-plug indicator and stay clear.
     const fn cable_header(message_type: u8, message_id: u8, data_objects: u8) -> u16 {
@@ -196,9 +216,9 @@ async fn source_session(
             | ((data_objects as u16 & 0x7) << 12)
     }
 
-    /// Discover the cable plug over SOP' and, when present, the far-end plug
-    /// over SOP''. 5 A requires the SOP' Cable VDO to advertise 5 A and any
-    /// responding SOP'' plug to agree; anything else falls back to 3 A.
+    /// Discover the cable plug over SOP'. PD requires discovery SVDM REQs
+    /// only to SOP'; the SOP' response applies to both cable plugs. 5 A is
+    /// accepted only when the SOP' Cable VDO reports 5 A.
     async fn discover_cable<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
         active_cc: fusb302::CcPin,
@@ -220,86 +240,68 @@ async fn source_session(
         Timer::after_millis(20).await;
 
         let mut message_id = 0u8;
-        let mut plugs = 0u8;
-        let mut vdo1 = 0u32;
-        let mut vdo2 = 0u32;
-        for (index, sop) in [fusb302::SopType::SopPrime, fusb302::SopType::SopDoublePrime]
-            .into_iter()
-            .enumerate()
-        {
-            let mut cable_vdo = 0u32;
-            let mut found = false;
-            for _ in 0..3 {
-                // SVID 0xFF00 (USB PD), structured VDM, SVDM version 1.0,
-                // object position 0, command type REQ (0), command Discover
-                // Identity (1).
-                let vdm_header = 0xff00_8001u32;
-                let payload = vdm_header.to_le_bytes();
-                let Ok(packet) = fusb302::PdPacket::new(
-                    sop,
-                    cable_header(15, message_id, 1),
-                    &payload,
-                ) else {
-                    break;
-                };
-                source_cable_attempt();
-                if send_packet(phy, &packet).await.is_err() {
-                    break;
-                }
-                message_id = (message_id + 1) & 7;
-                let mut response = None;
-                for _ in 0..50 {
-                    match phy.receive().await {
-                        Ok(Some(packet)) => {
-                            if packet.sop() != fusb302::SopType::Sop {
-                                source_cable_rx(packet.header());
-                            }
-                            if packet.sop() == sop {
-                                let header = packet.header();
-                                if (header & 0x1f) == 15 {
-                                    let payload = packet.payload();
-                                    if payload.len() >= 4 {
-                                        let vdm = u32::from_le_bytes([
-                                            payload[0], payload[1], payload[2], payload[3],
-                                        ]);
-                                        let command = vdm & 0x3f;
-                                        let command_type = (vdm >> 6) & 0x3;
-                                        if (vdm >> 16) == 0xff00
+        let mut cable_vdo = 0u32;
+        let mut found = false;
+        for _ in 0..3 {
+            // SVID 0xFF00 (USB PD), structured VDM, SVDM version 1.0,
+            // object position 0, command type REQ (0), command Discover
+            // Identity (1).
+            let vdm_header = 0xff00_8001u32;
+            let payload = vdm_header.to_le_bytes();
+            let Ok(packet) = fusb302::PdPacket::new(
+                fusb302::SopType::SopPrime,
+                cable_header(15, message_id, 1),
+                &payload,
+            ) else {
+                break;
+            };
+            source_cable_attempt();
+            if send_packet(phy, &packet).await.is_err() {
+                break;
+            }
+            message_id = (message_id + 1) & 7;
+            let mut response = None;
+            for _ in 0..50 {
+                match phy.receive().await {
+                    Ok(Some(packet)) => {
+                        if packet.sop() != fusb302::SopType::Sop {
+                            source_cable_rx(packet.header());
+                        }
+                        if packet.sop() == fusb302::SopType::SopPrime {
+                            let header = packet.header();
+                            if (header & 0x1f) == 15 {
+                                let payload = packet.payload();
+                                if payload.len() >= 4 {
+                                    let vdm = u32::from_le_bytes([
+                                        payload[0], payload[1], payload[2], payload[3],
+                                    ]);
+                                    let command = vdm & 0x3f;
+                                    let command_type = (vdm >> 6) & 0x3;
+                                    if (vdm >> 16) == 0xff00
                                         && command == 1
                                         && command_type == 1
-                                        {
-                                            response = Some(packet);
-                                            break;
-                                        }
+                                    {
+                                        response = Some(packet);
+                                        break;
                                     }
                                 }
                             }
                         }
-                        Ok(None) => Timer::after_millis(1).await,
-                        Err(_) => break,
                     }
-                }
-                let Some(response) = response else { continue };
-                let payload = response.payload();
-                if payload.len() >= 20 {
-                    cable_vdo = u32::from_le_bytes([
-                        payload[16], payload[17], payload[18], payload[19],
-                    ]);
-                    found = true;
-                    break;
+                    Ok(None) => Timer::after_millis(1).await,
+                    Err(_) => break,
                 }
             }
-            if found {
-                plugs |= 1 << index;
-                if index == 0 {
-                    vdo1 = cable_vdo;
-                } else {
-                    vdo2 = cable_vdo;
-                }
+            let Some(response) = response else { continue };
+            if let Some(vdo) = cable_vdo_from_discover_identity(response.payload()) {
+                cable_vdo = vdo;
+                found = true;
+                break;
             }
         }
-        let current_ma = cable_current_ma(plugs, vdo1, vdo2);
-        (current_ma, plugs, vdo1, vdo2)
+        let plugs = if found { 0b01 } else { 0 };
+        let current_ma = cable_current_ma(plugs, cable_vdo);
+        (current_ma, plugs, cable_vdo, 0)
     }
 
     /// Sample the FUSB302 VBUS comparator for the pre-enable external-VBUS
@@ -403,6 +405,8 @@ async fn source_session(
         }
     }
 
+    /// Diagnostic snapshot. Must run after `tps_protection_ready` because the
+    /// TPS55288 STATUS fault bits are read-clear.
     async fn rail_report(i2c: &mut HusbI2cDevice) -> (u8, u8) {
         let mut monitor = ina226::INA226::new(
             &mut *i2c,
@@ -536,10 +540,14 @@ async fn source_session(
             Timer::after_millis(5).await;
             // A failed read clears the previous sample; only the last
             // successful INA226 sample may confirm VBUS.
-            rail_mv = rail_sample_after_read(read_rail_mv(tps_i2c).await);
+            update_rail_sample(&mut rail_mv, read_rail_mv(tps_i2c).await);
         }
+        let tps_ready = tps_protection_ready(tps_i2c).await;
         let (tps_mode, tps_status) = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
+        if !tps_ready {
+            return Err(SOURCE_FAULT_SETPOINT_RANGE);
+        }
         if last_rail_sample_accepts_5v(rail_mv) {
             Ok(())
         } else {
@@ -715,17 +723,8 @@ async fn source_session(
         // A sink may still be bringing up its PD receiver when VBUS first
         // becomes valid. Keep the 5 V source alive and repeat the initial
         // capabilities message with the same MessageID until GoodCRC arrives.
-        let mut capabilities_sent = false;
-        for _ in 0..3 {
-            if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
-                .await
-                .is_ok()
-            {
-                capabilities_sent = true;
-                break;
-            }
-            Timer::after_millis(20).await;
-        }
+        let mut capabilities_sent =
+            send_capabilities_with_retry(&mut phy, &mut message_id, &capabilities).await;
         if capabilities_sent {
             source_advertised(5);
             source_stage(SOURCE_STAGE_ADVERTISED);
@@ -832,9 +831,12 @@ async fn source_session(
                         ) {
                             fail_and_return!(SOURCE_FAULT_HARD_RESET);
                         }
-                        if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
-                            .await
-                            .is_err()
+                        if !send_capabilities_with_retry(
+                            &mut phy,
+                            &mut message_id,
+                            &capabilities,
+                        )
+                        .await
                         {
                             fail_and_return!(SOURCE_FAULT_TRANSMIT);
                         }
@@ -968,8 +970,12 @@ async fn source_session(
                     let accept_goodcrc_at = Instant::now();
                     message_id = (message_id + 1) & 7;
                     source_stage(SOURCE_STAGE_ACCEPT_SENT);
-                    let Some(contract) = policy.pending_contract() else { continue };
-                    if !matches!(policy.handle(SourceEvent::AcceptSent), SourceAction::ConfigureOutput { .. }) { continue }
+                    let (target_mv, target_ma) = match policy.handle(SourceEvent::AcceptSent) {
+                        SourceAction::ConfigureOutput { voltage_mv, current_ma } => {
+                            (voltage_mv, current_ma)
+                        }
+                        _ => continue,
+                    };
                     // PD R3.2 Table 7.23: wait tSrcTransition (25-35 ms)
                     // after the Accept GoodCRC before changing VBUS or the
                     // current-limit threshold. 30 ms leaves margin at both
@@ -984,18 +990,18 @@ async fn source_session(
                     // the PHY's operating envelope.
                     let mut ramp_mv = current_contract_mv;
                     while let Some(next_mv) =
-                        next_ramp_setpoint_mv(ramp_mv, contract.voltage_mv)
+                        next_ramp_setpoint_mv(ramp_mv, target_mv)
                     {
                         ramp_mv = next_mv;
-                        if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: ramp_mv, i_lim_ma: contract.max_current_ma }).await {
+                        if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: ramp_mv, i_lim_ma: target_ma }).await {
                             fail_and_return!(source_setpoint_fault(&error));
                         }
                         Timer::after_millis(SOURCE_RAMP_STEP_DELAY_MS).await;
                     }
-                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
+                    if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: target_mv, i_lim_ma: target_ma }).await {
                         fail_and_return!(source_setpoint_fault(&error));
                     }
-                    source_contract(contract.voltage_mv, contract.max_current_ma);
+                    source_contract(target_mv, target_ma);
                     source_stage(SOURCE_STAGE_POWER_CONFIGURED);
                     if !matches!(policy.handle(SourceEvent::PowerConfigured), SourceAction::None) { continue }
                     let mut rail = 0u16;
@@ -1005,7 +1011,7 @@ async fn source_session(
                             break;
                         }
                         match read_rail_mv(tps_i2c).await {
-                            Ok(sample) if rail_within_contract(sample, contract.voltage_mv) => {
+                            Ok(sample) if rail_within_contract(sample, target_mv) => {
                                 rail = sample;
                                 stable = true;
                                 break;
@@ -1021,11 +1027,11 @@ async fn source_session(
                         Timer::after_millis(5).await;
                     }
                     source_rail_mv(rail);
-                    let _ = rail_report(tps_i2c).await;
                     let tps_ready = tps_protection_ready(tps_i2c).await;
+                    let _ = rail_report(tps_i2c).await;
                     let final_rail = read_rail_mv(tps_i2c).await.ok();
                     let final_rail_ok = final_rail
-                        .map(|sample| rail_within_contract(sample, contract.voltage_mv))
+                        .map(|sample| rail_within_contract(sample, target_mv))
                         .unwrap_or(false);
                     if let Some(sample) = final_rail {
                         source_rail_mv(sample);
@@ -1043,7 +1049,7 @@ async fn source_session(
                     )
                         && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy)
                     {
-                        current_contract_mv = contract.voltage_mv;
+                        current_contract_mv = target_mv;
                         if send(&mut phy, PD_CONTROL_PS_RDY, message_id, &[]).await.is_err() {
                             fail_and_return!(SOURCE_FAULT_PS_RDY);
                         }

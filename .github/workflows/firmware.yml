@@ -101,8 +101,8 @@ jobs:
         run: |
           set -euo pipefail
           host="$(rustc +stable -vV | sed -n 's/^host: //p')"
-          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --target "$host"
-          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --features async --target "$host"
+          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --locked --target "$host"
+          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --locked --features async --target "$host"
 
       - name: Install host deps
         if: steps.gate.outputs.run_build == 'true'

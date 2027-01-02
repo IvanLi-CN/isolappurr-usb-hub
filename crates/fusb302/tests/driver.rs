@@ -530,3 +530,23 @@ fn async_driver_has_the_same_transaction_semantics() {
         driver.release().done();
     });
 }
+
+#[cfg(feature = "async")]
+#[test]
+fn async_toggle_detection_masks_are_written_to_registers() {
+    futures_executor::block_on(async {
+        let expectations = [
+            I2cTransaction::write(DEFAULT_ADDRESS, vec![MASK, 0xff]),
+            I2cTransaction::write(DEFAULT_ADDRESS, vec![MASKA, 0xbf]),
+            I2cTransaction::write(DEFAULT_ADDRESS, vec![MASKB, 0x01]),
+        ];
+        let bus = I2cMock::new(&expectations);
+        let mut driver = Fusb302::new(bus);
+
+        driver
+            .set_interrupt_masks(InterruptMasks::toggle_detection())
+            .await
+            .unwrap();
+        driver.release().done();
+    });
+}

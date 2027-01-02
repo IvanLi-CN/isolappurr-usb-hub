@@ -29,12 +29,18 @@ firmware-core-test:
 	@host="$(rustc +stable -vV | sed -n 's/^host: //p')"; \
 	cargo +stable test --manifest-path {{ROOT}}/crates/isolapurr-firmware-core/Cargo.toml --target "$host"
 
+fusb302-test:
+	@host="$(rustc +stable -vV | sed -n 's/^host: //p')"; \
+	cargo +stable test --manifest-path {{ROOT}}/crates/fusb302/Cargo.toml --locked --target "$host"; \
+	cargo +stable test --manifest-path {{ROOT}}/crates/fusb302/Cargo.toml --locked --features async --target "$host"
+
 firmware-check:
 	just build-profile board_tps_sw
 	just build-profile board_tps_fusb
 	just build-profile board_tps_husb
 	just build-probe
 	just firmware-core-test
+	just fusb302-test
 	just host-tools-test
 
 firmware-artifacts:
