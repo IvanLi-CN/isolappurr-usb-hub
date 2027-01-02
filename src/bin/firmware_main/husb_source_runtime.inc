@@ -222,7 +222,7 @@ async fn source_session(
     async fn discover_cable<I2C>(
         phy: &mut fusb302::Fusb302<I2C>,
         active_cc: fusb302::CcPin,
-    ) -> (u16, u8, u32, u32)
+    ) -> Option<u32>
     where
         I2C: embedded_hal_async::i2c::I2c,
     {
@@ -233,15 +233,14 @@ async fn source_session(
         if phy.set_vconn(Some(vconn_cc)).await.is_err() {
             let _ = phy.set_vconn(None).await;
             source_cable_vconn(false);
-            return (0, 0, 0, 0);
+            return None;
         }
         source_cable_vconn(true);
         // Give the cable e-marker time to power up from VCONN.
         Timer::after_millis(20).await;
 
         let mut message_id = 0u8;
-        let mut cable_vdo = 0u32;
-        let mut found = false;
+        let mut cable_vdo = None;
         for _ in 0..3 {
             // SVID 0xFF00 (USB PD), structured VDM, SVDM version 1.0,
             // object position 0, command type REQ (0), command Discover
@@ -294,14 +293,11 @@ async fn source_session(
             }
             let Some(response) = response else { continue };
             if let Some(vdo) = cable_vdo_from_discover_identity(response.payload()) {
-                cable_vdo = vdo;
-                found = true;
+                cable_vdo = Some(vdo);
                 break;
             }
         }
-        let plugs = if found { 0b01 } else { 0 };
-        let current_ma = cable_current_ma(plugs, cable_vdo);
-        (current_ma, plugs, cable_vdo, 0)
+        cable_vdo
     }
 
     /// Sample the FUSB302 VBUS comparator for the pre-enable external-VBUS
@@ -405,9 +401,11 @@ async fn source_session(
         }
     }
 
-    /// Diagnostic snapshot. Must run after `tps_protection_ready` because the
-    /// TPS55288 STATUS fault bits are read-clear.
-    async fn rail_report(i2c: &mut HusbI2cDevice) -> (u8, u8) {
+    /// Diagnostic snapshot for U17 and TPS55288. TPS55288 STATUS fault bits are
+    /// read-clear, so `tps_protection_ready` reads STATUS once and the caller
+    /// passes that raw value to `source_rail`; this function must not read it
+    /// again.
+    async fn rail_report(i2c: &mut HusbI2cDevice) -> u8 {
         let mut monitor = ina226::INA226::new(
             &mut *i2c,
             isolapurr_usb_hub::telemetry::hardware::INA226_U17_ADDR_7BIT,
@@ -420,12 +418,11 @@ async fn source_session(
             isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
         );
         let mode = dev.read_reg(tps55288::registers::addr::MODE).await.unwrap_or(0xff);
-        let status = dev.read_reg(tps55288::registers::addr::STATUS).await.unwrap_or(0xff);
         let vout_fs = dev.read_reg(tps55288::registers::addr::VOUT_FS).await.unwrap_or(0xff);
         let vout_sr = dev.read_reg(tps55288::registers::addr::VOUT_SR).await.unwrap_or(0xff);
         let vout_mv = dev.get_vout_mv().await.unwrap_or(0);
         source_tps_diag(((vout_mv as u32) << 16) | ((vout_sr as u32) << 8) | vout_fs as u32);
-        (mode, status)
+        mode
     }
 
     /// Release the TPS55288 enable pull-down and wait until it answers on I2C.
@@ -542,8 +539,8 @@ async fn source_session(
             // successful INA226 sample may confirm VBUS.
             update_rail_sample(&mut rail_mv, read_rail_mv(tps_i2c).await);
         }
-        let tps_ready = tps_protection_ready(tps_i2c).await;
-        let (tps_mode, tps_status) = rail_report(tps_i2c).await;
+        let (tps_ready, tps_status) = tps_protection_ready(tps_i2c).await;
+        let tps_mode = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
         if !tps_ready {
             return Err(SOURCE_FAULT_SETPOINT_RANGE);
@@ -677,8 +674,9 @@ async fn source_session(
         source_stage(SOURCE_STAGE_CC_SETTLED);
         // Discover the e-marker cable before advertising 5 A. Without a
         // confirmed 5 A cable the Source stays at the safe 3 A limit.
-        let (cable_current_ma, plugs, vdo1, vdo2) = discover_cable(&mut phy, active_cc).await;
-        source_cable(cable_current_ma, plugs, vdo1, vdo2);
+        let cable_vdo = discover_cable(&mut phy, active_cc).await;
+        let cable_current_ma = cable_current_ma(cable_vdo);
+        source_cable(cable_current_ma, cable_vdo.unwrap_or(0));
         // First-stage profile caps all PDOs at 3 A. A discovered 5 A cable is
         // recorded, but 5 A advertising stays disabled until board qualification.
         max_current_ma = board_max_current_ma(cable_current_ma);
@@ -1026,9 +1024,9 @@ async fn source_session(
                         }
                         Timer::after_millis(5).await;
                     }
-                    source_rail_mv(rail);
-                    let tps_ready = tps_protection_ready(tps_i2c).await;
-                    let _ = rail_report(tps_i2c).await;
+                    let (tps_ready, tps_status) = tps_protection_ready(tps_i2c).await;
+                    let tps_mode = rail_report(tps_i2c).await;
+                    source_rail(rail, tps_mode, tps_status);
                     let final_rail = read_rail_mv(tps_i2c).await.ok();
                     let final_rail_ok = final_rail
                         .map(|sample| rail_within_contract(sample, target_mv))

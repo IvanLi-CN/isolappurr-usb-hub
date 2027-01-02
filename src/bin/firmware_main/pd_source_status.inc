@@ -60,9 +60,7 @@ static SOURCE_TX_H1: AtomicU32 = AtomicU32::new(0);
 static SOURCE_MAX_CURRENT_MA: AtomicU16 = AtomicU16::new(3000);
 static SOURCE_INPUT_BUDGET_MW: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_CURRENT_MA: AtomicU16 = AtomicU16::new(0);
-static SOURCE_CABLE_PLUGS: AtomicU8 = AtomicU8::new(0);
 static SOURCE_CABLE_VDO1: AtomicU32 = AtomicU32::new(0);
-static SOURCE_CABLE_VDO2: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_RX: AtomicU32 = AtomicU32::new(0);
 static SOURCE_CABLE_LAST_HDR: AtomicU32 = AtomicU32::new(0);
@@ -158,11 +156,9 @@ pub(crate) fn source_input_budget_mw(mw: u32) {
     SOURCE_INPUT_BUDGET_MW.store(mw, Ordering::Release);
 }
 
-pub(crate) fn source_cable(current_ma: u16, plugs: u8, vdo1: u32, vdo2: u32) {
+pub(crate) fn source_cable(current_ma: u16, vdo1: u32) {
     SOURCE_CABLE_CURRENT_MA.store(current_ma, Ordering::Release);
-    SOURCE_CABLE_PLUGS.store(plugs, Ordering::Release);
     SOURCE_CABLE_VDO1.store(vdo1, Ordering::Release);
-    SOURCE_CABLE_VDO2.store(vdo2, Ordering::Release);
 }
 
 pub(crate) fn source_cable_attempt() {
@@ -233,9 +229,7 @@ pub(crate) fn source_session_reset() {
     SOURCE_MAX_CURRENT_MA.store(3000, Ordering::Release);
     SOURCE_INPUT_BUDGET_MW.store(0, Ordering::Release);
     SOURCE_CABLE_CURRENT_MA.store(0, Ordering::Release);
-    SOURCE_CABLE_PLUGS.store(0, Ordering::Release);
     SOURCE_CABLE_VDO1.store(0, Ordering::Release);
-    SOURCE_CABLE_VDO2.store(0, Ordering::Release);
     SOURCE_CABLE_ATTEMPTS.store(0, Ordering::Release);
     SOURCE_CABLE_RX.store(0, Ordering::Release);
     SOURCE_CABLE_LAST_HDR.store(0, Ordering::Release);
@@ -297,7 +291,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
     let fault = SOURCE_FAULT.load(Ordering::Acquire);
     write!(
         out,
-        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"inputBudgetMw\":{},\"cableCurrentMa\":{},\"cablePlugs\":{},\"cableVdo1\":\"0x{:08x}\",\"cableVdo2\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"u17Diag\":\"0x{:08x}\",\"pdos\":[",
+        "{{\"stage\":\"{}\",\"stageCode\":{},\"fault\":\"{}\",\"faultCode\":{},\"cc\":{},\"advertised\":{},\"maxCurrentMa\":{},\"inputBudgetMw\":{},\"cableCurrentMa\":{},\"cableVdo1\":\"0x{:08x}\",\"cableAttempts\":{},\"cableRx\":{},\"cableLastHdr\":\"0x{:04x}\",\"vconnOk\":{},\"contractMv\":{},\"contractMa\":{},\"requestMv\":{},\"requestMa\":{},\"tx\":{},\"txError\":{},\"i2cErr\":{},\"phyStatus\":\"0x{:08x}\",\"vbusDbg\":\"0x{:08x}\",\"regsA\":\"0x{:08x}\",\"regsB\":\"0x{:08x}\",\"rx\":{},\"rxH0\":\"0x{:04x}\",\"rxH1\":\"0x{:04x}\",\"txH0\":\"0x{:04x}\",\"txH1\":\"0x{:04x}\",\"reject\":{},\"restarts\":{},\"tpsBefore\":\"{}\",\"tpsAfter\":\"{}\",\"railMv\":{},\"tpsMode\":{},\"tpsStatus\":{},\"tpsDiag\":\"0x{:08x}\",\"u17Diag\":\"0x{:08x}\",\"pdos\":[",
         source_stage_name(stage),
         stage,
         source_fault_name(fault),
@@ -307,9 +301,7 @@ pub(crate) fn write_source_pd_json<W: core::fmt::Write>(out: &mut W) -> core::fm
         SOURCE_MAX_CURRENT_MA.load(Ordering::Acquire),
         SOURCE_INPUT_BUDGET_MW.load(Ordering::Acquire),
         SOURCE_CABLE_CURRENT_MA.load(Ordering::Acquire),
-        SOURCE_CABLE_PLUGS.load(Ordering::Acquire),
         SOURCE_CABLE_VDO1.load(Ordering::Acquire),
-        SOURCE_CABLE_VDO2.load(Ordering::Acquire),
         SOURCE_CABLE_ATTEMPTS.load(Ordering::Acquire),
         SOURCE_CABLE_RX.load(Ordering::Acquire),
         SOURCE_CABLE_LAST_HDR.load(Ordering::Acquire),

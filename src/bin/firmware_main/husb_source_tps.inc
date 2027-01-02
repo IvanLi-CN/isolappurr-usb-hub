@@ -51,26 +51,30 @@ async fn configure_tps_slew(i2c: &mut HusbI2cDevice) -> bool {
 }
 
 /// Verify the TPS55288 is enabled and has no latched fault. Output voltage
-/// confirmation is U17 INA226; this only guards the converter state.
-async fn tps_protection_ready(i2c: &mut HusbI2cDevice) -> bool {
-    use tps55288::registers::{addr, ModeBits};
+/// confirmation is U17 INA226; this only guards the converter state. Returns
+/// the raw STATUS value because the fault bits are read-clear and must be
+/// reused by the diagnostic snapshot instead of being read a second time.
+async fn tps_protection_ready(i2c: &mut HusbI2cDevice) -> (bool, u8) {
+    use tps55288::registers::{addr, ModeBits, StatusBits};
     let mut dev = tps55288::Tps55288::with_address(
         &mut *i2c,
         isolapurr_usb_hub::pd_i2c::TPS55288_ADDR_7BIT,
     );
-    let Ok((_, faults)) = dev.read_status().await else {
-        return false;
+    let Ok(status_bits) = dev.read_status_raw().await else {
+        return (false, 0xff);
     };
-    if faults.short_circuit || faults.over_current || faults.over_voltage {
-        return false;
+    let status = status_bits.bits();
+    let fault_mask = (StatusBits::SCP | StatusBits::OCP | StatusBits::OVP).bits();
+    if status & fault_mask != 0 {
+        return (false, status);
     }
     let Ok(mode_raw) = dev.read_reg(addr::MODE).await else {
-        return false;
+        return (false, status);
     };
     if !ModeBits::from_bits_truncate(mode_raw).contains(ModeBits::OE) {
-        return false;
+        return (false, status);
     }
-    true
+    (true, status)
 }
 
 /// U17 INA226 bus-voltage register (0x02), 1.25 mV/LSB, big endian.

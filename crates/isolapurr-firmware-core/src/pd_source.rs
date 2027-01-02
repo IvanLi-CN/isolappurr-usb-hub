@@ -138,40 +138,30 @@ pub const fn power_ready_within_deadlines(
 }
 
 /// Extract the Cable VDO from a SOP' Discover Identity ACK payload.
-/// PD2.0 and passive PD3.x cables return four data objects (16 bytes) with
-/// the Cable VDO at index 3; PD3.x active cables may return five objects
-/// (20 bytes) with Cable VDO 1 at index 4.
+/// PD2.0 (Discover Identity ECN) and PD3.x cables return at least five data
+/// objects (20 bytes): VDM Header, ID Header, Cert Stat, Product VDO, then
+/// Cable VDO at index 4. Active PD3.x cables may append Cable VDO 2 (24
+/// bytes); Cable VDO 1 remains at index 4.
 pub fn cable_vdo_from_discover_identity(payload: &[u8]) -> Option<u32> {
-    if payload.len() >= 20 {
-        Some(u32::from_le_bytes([
-            payload[16],
-            payload[17],
-            payload[18],
-            payload[19],
-        ]))
-    } else if payload.len() >= 16 {
-        Some(u32::from_le_bytes([
-            payload[12],
-            payload[13],
-            payload[14],
-            payload[15],
-        ]))
-    } else {
-        None
+    if payload.len() < 20 {
+        return None;
     }
+    Some(u32::from_le_bytes([
+        payload[16],
+        payload[17],
+        payload[18],
+        payload[19],
+    ]))
 }
 
 /// Decode the advertised cable current from the SOP' Cable VDO. A 5 A SOP'
-/// plug reports 5 A; otherwise a responding cable is limited to 3 A or is
+/// cable reports 5 A; otherwise a responding cable is limited to 3 A or is
 /// reported as unmarked (0).
-pub fn cable_current_ma(plugs: u8, cable_vdo: u32) -> u16 {
-    let sop_prime_5a = (plugs & 0b01) != 0 && ((cable_vdo >> 5) & 0x3) == 2;
-    if sop_prime_5a {
-        MAX_CURRENT_MA_5A
-    } else if plugs != 0 {
-        CABLE_CURRENT_3A_MA
-    } else {
-        0
+pub fn cable_current_ma(cable_vdo: Option<u32>) -> u16 {
+    match cable_vdo {
+        Some(vdo) if ((vdo >> 5) & 0x3) == 2 => MAX_CURRENT_MA_5A,
+        Some(_) => CABLE_CURRENT_3A_MA,
+        None => 0,
     }
 }
 
@@ -869,24 +859,29 @@ mod tests {
     }
 
     #[test]
-    fn cable_vdo_parsing_supports_pd20_and_active_layouts() {
-        let mut pd2 = [0u8; 16];
-        pd2[12..16].copy_from_slice(&0x0008_0050u32.to_le_bytes());
+    fn cable_vdo_parsing_requires_cable_vdo_at_index_four() {
+        let mut pd2 = [0u8; 20];
+        pd2[12..16].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+        pd2[16..20].copy_from_slice(&0x0008_0050u32.to_le_bytes());
         assert_eq!(cable_vdo_from_discover_identity(&pd2), Some(0x0008_0050));
-        let mut active = [0u8; 20];
+        let mut active = [0u8; 24];
+        active[12..16].copy_from_slice(&0xdead_beefu32.to_le_bytes());
         active[16..20].copy_from_slice(&0x0008_0050u32.to_le_bytes());
+        active[20..24].copy_from_slice(&0x1234_5678u32.to_le_bytes());
         assert_eq!(cable_vdo_from_discover_identity(&active), Some(0x0008_0050));
-        assert_eq!(cable_vdo_from_discover_identity(&[0u8; 15]), None);
+        let mut short = [0u8; 16];
+        short[12..16].copy_from_slice(&0x0008_0050u32.to_le_bytes());
+        assert_eq!(cable_vdo_from_discover_identity(&short), None);
+        assert_eq!(cable_vdo_from_discover_identity(&[0u8; 19]), None);
     }
 
     #[test]
-    fn cable_current_uses_sop_prime_vdo_only() {
+    fn cable_current_uses_cable_vdo_current_bits() {
         let five_amp_vdo = 2u32 << 5;
         let three_amp_vdo = 1u32 << 5;
-        assert_eq!(cable_current_ma(0, 0), 0);
-        assert_eq!(cable_current_ma(0b01, five_amp_vdo), 5_000);
-        assert_eq!(cable_current_ma(0b01, three_amp_vdo), 3_000);
-        assert_eq!(cable_current_ma(0b00, five_amp_vdo), 0);
+        assert_eq!(cable_current_ma(None), 0);
+        assert_eq!(cable_current_ma(Some(five_amp_vdo)), 5_000);
+        assert_eq!(cable_current_ma(Some(three_amp_vdo)), 3_000);
         assert_eq!(board_max_current_ma(0), 3_000);
         assert_eq!(board_max_current_ma(3_000), 3_000);
         assert_eq!(board_max_current_ma(5_000), 3_000);
