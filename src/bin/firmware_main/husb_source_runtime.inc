@@ -747,6 +747,7 @@ async fn source_session(
         if capabilities_sent {
             source_advertised(5);
             source_stage(SOURCE_STAGE_ADVERTISED);
+            source_fault(SOURCE_FAULT_NONE);
         }
 
         let mut idle_ms = 0u16;
