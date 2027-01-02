@@ -20,6 +20,20 @@
 - `PPS APDO voltage range`: APDO 的最小/最大电压字段采用 100 mV 单位；PPS Request 的目标输出电压以 20 mV 步进，电流限制以 50 mA 步进。
 - `AvailableInputPower`: 由已验证的上游 USB-PD contract 或明确配置且经板级资格验证的 DC 输入能力计算出的可用输出功率；无法取得可信值时视为未知。
 
+## USB Interface Standards Baseline
+
+本节定义 `tps-husb` 每个外部 USB 接口的规范基线；决策依据见 [ADR 0006](../../adr/0006-usb-interface-spec-baseline.md)。
+
+| 接口 | 物理角色 | 规范基线 | 能力与限制 |
+| --- | --- | --- | --- |
+| USB2 | USB-C 上行/调试口 + PD 输入（U10 HUSB311BLA） | USB PD R3.1 V1.8（2023-04）；USB Type-C Release 2.2（2022-10）；USB 2.0 | PD Sink；目标 28 V EPR + SPR Fixed/PPS；EPR 未实现前只声明 SPR 子集 |
+| USB5 | USB-C 下行 PD 输出（U11 FUSB302B + U14 TPS55288） | USB PD R3.1 V1.8（2023-04）；USB Type-C Release 2.2（2022-10）；USB 2.0 | PD Source；仅 SPR：Fixed 5/9/12/15/20 V + PPS 3.3–21 V，≤100 W；无 EPR/AVS |
+| USB3 | USB-C 下行 5 V 输出（U9 HUSB305-01） | USB Type-C Release 2.2（2022-10）；USB 2.0 | 无 USB PD；Type-C Rp 1.5 A/3 A 的 5 V Source |
+| USB1 | USB-C 上行主机口（CH318T U1 上行；5.1 kΩ Rd；F2 500 mA） | USB Type-C Release 2.2（2022-10）；USB 2.0 | 无 USB PD；Type-C 5 V Sink/UFP |
+| USB4 | USB-A 下行 5 V 输出（U12 CH217K） | USB 2.0（含 Type-A 与 5 V VBUS） | 无 USB PD；无 USB Type-C |
+
+所有五个接口的数据通道只声明 USB 2.0；不得声明 USB 3.x 或 USB4。不实现 BC1.2 或其他非 PD 快充协议。
+
 ## Requirements
 
 ### REQ-HUSB-001
@@ -67,6 +81,14 @@
 - For Fixed PDOs and each PPS APDO, the advertised current MUST be rounded down to the protocol's current-field resolution. The PPS APDO minimum and maximum voltage fields MUST use the 100 mV encoding defined in `PPS APDO voltage range`; the APDO range MUST contain only voltages supported by both TPS55288 and the qualified board profile.
 - The 3 A / 60 W fallback is an electrical capability limit, not a waiver of the required PPS implementation or interoperability acceptance. Failure to implement PPS on the U11 PHY does not satisfy this requirement.
 
+### REQ-HUSB-008
+
+- USB2 和 USB5 的 USB PD 规范基线 MUST 为 USB PD R3.1 V1.8（2023-04）；USB2 MUST 为 Sink（目标 28 V EPR，当前只声明 SPR Fixed+PPS），USB5 MUST 为 Source（仅 SPR Fixed+PPS，5–20 V，≤100 W，无 EPR/AVS）。
+- USB1、USB3 MUST 只使用 USB Type-C Release 2.2（2022-10）与 USB 2.0，不得声明 USB PD；USB4 MUST 只使用 USB 2.0，不得声明 USB PD 或 USB Type-C。
+- 全部五个 USB 接口的数据通道 MUST 只声明 USB 2.0，不得声明 USB 3.x 或 USB4；USB Type-C 基线 MUST 为 Release 2.2（2022-10），不得声明 Release 2.3/2.4 新增特性。
+- USB2 在 EPR 路径实现并验证前 MUST 只声明 PD 3.1 SPR 子集，不得声明 28 V EPR；USB5 在 PPS、Revision 3.x（`SPECREV=10b`）报文和 FUSB302B `Rev30` 验证完成前 MUST NOT 声明 PD 3.1 合规。
+- 不得实现或声明 BC1.2 及其他非 PD 快充协议；不得把 USB1、USB3、USB4 描述为支持 USB PD。
+
 ## Verification
 
 ### VER-HUSB-001
@@ -99,9 +121,16 @@
 - covers: `REQ-HUSB-007`
 - Pass condition: traces prove the required Fixed PDO and eligible PPS APDO advertisements with protocol-correct field encoding; valid and invalid Request handling; `PS_RDY` only after VBUS reaches the requested range; PPS keep-alive and renegotiation; and Hard Reset recovery. Each advertised current respects voltage-specific power caps and protocol steps. Invalid/absent cable identity, unknown or insufficient input budget, missing board qualification, out-of-range or off-step Requests, power-cap violations, and thermal/fault conditions MUST NOT produce over-budget advertisements or `PS_RDY`. When no conservative board profile exists, Source capabilities MUST remain unadvertised and VBUS disabled. With a qualified board, sufficient input, and valid 5 A cable, tests MUST demonstrate up to 5 A / 100 W; ineligible operation MUST stay within its qualified fallback envelope. Repeat interoperability over the supported sink/cable matrix.
 
+### VER-HUSB-006
+
+- Method: 对照 `hardware/tps-husb/netlist.enet`、规范文档、协议分析仪记录和产品声明审查。
+- covers: `REQ-HUSB-008`
+- Pass condition: USB2/USB5 的 PD 报文使用 Revision 3.x（`SPECREV=10b`）且只声明各自允许的 SPR 能力；USB2 未完成 EPR 验证前不出现 28 V/EPR 声明，USB5 未完成 PPS/FUSB302B `Rev30` 验证前不出现 PD 3.1 合规声明；USB1/USB3/USB4 不出现 USB PD 声明；所有接口不出现 USB 3.x/USB4 数据声明。
+
 ## Related ADRs
 
 - [`../../adr/0004-input-tcpc-selection.md`](../../adr/0004-input-tcpc-selection.md)
+- [`../../adr/0006-usb-interface-spec-baseline.md`](../../adr/0006-usb-interface-spec-baseline.md)
 
 ## References
 
@@ -109,3 +138,6 @@
 - `./HISTORY.md`
 - [`docs/datasheets/husb311-datasheet.md`](../../datasheets/husb311-datasheet.md)
 - [`docs/datasheets/tps55288-datasheet.md`](../../datasheets/tps55288-datasheet.md)
+- USB-IF, *USB Power Delivery Specification Revision 3.1, Version 1.8*（2023-04）
+- USB-IF, *Universal Serial Bus Type-C Cable and Connector Specification Release 2.2*（2022-10）
+- USB-IF, *Universal Serial Bus Specification Revision 2.0*

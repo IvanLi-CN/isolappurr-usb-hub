@@ -32,7 +32,7 @@
 - **输出电压确认**：`VOUT_TPS` 上的 U17 INA226 bus-voltage 寄存器（0x02，1.25 mV/LSB）是输出合同电压的唯一确认来源；5 V 初始输出、各 PDO 转换和 PS_RDY 前都要求 U17 读数落在 `vSrcNew` 的 95%–105% 窗口内。此前 U17 读数偏低（约 0.12–0.39 V）的根因是 `raw * 125` 在 u16 中溢出，改为 u32 换算后 20 V 读数约 19.95 V，与 LoadLynx 外部读数一致。FUSB302 VBUS comparator 仅用于上电前的外部 VBUS 安全预检（VSAFE5），不再用于输出合同电压确认。
 - **合同电压窗口与截止时间**：每个 PDO 使用 U17 实测的 `vSrcNew` 窗口（5 V 4.75–5.25 V、9 V 8.55–9.45 V、12 V 11.40–12.60 V、15 V 14.25–15.75 V、20 V 19.00–21.00 V）。发送 PS_RDY 前同时校验 TPS55288 无 SCP/OCP/OVP 且 OE 已置位，并再次读取 U17 确认最终电压仍在窗口内；转换必须在 `tSrcSettle` 275 ms、`tSrcReady` 285 ms 和 `tSrcTransReq` 325 ms 内完成，超时进入故障路径。
 - **PD 转换时序**：`send()` 返回时 FUSB302 的 `I_TXSENT` 已确认 Accept 的 GoodCRC；随后等待 30 ms `tSrcTransition`（规范 25–35 ms）再改变 VBUS/限流。TPS55288 的 `VOUT_SR` 显式设为 2.5 mV/µs（规范上限 30 mV/µs）。
-- **FPWM 静态调节**：TPS55288 在 PFM 空载/轻载下会把 5 V 档抬到约 5.43–5.47 V、9 V 档抬到约 9.45 V，超出 `vSrcNew` 的 ±5% 窗口；U17 实测 PFM 5 V 为 5431 mV，切回 FPWM 后为 4983 mV。改为全程 FPWM 后空载读数回到约 5.00/9.00/12.00/15.00/20.00 V。该模式也是降压转换时的放电路径，因此不再在合同完成后恢复 PFM。
+- **FPWM 静态调节**：TPS55288 在 PFM 空载/轻载下会把 5 V 档抬到约 5.43–5.47 V、9 V 档抬到约 9.45 V，超出 `vSrcNew` 的 ±5% 窗口；U17 实测 PFM 5 V 为 5431 mV，切回 FPWM 后为 4983 mV。改为全程 FPWM 后空载读数回到约 5.00/9.00/12.00/15.00/20.00 V。该模式也是降压转换时的放电路径，因此不再在合同完成后恢复 PFM。PD 规范不强制 FPWM，只约束 VBUS 静态/瞬态包络；行业存在 FPWM 与 PFM 两种做法。本板因 PFM 空载超出 `vSrcNew` 选择活跃 Source 会话期间保持 FPWM；后续若优化轻载效率，应先验证 `INTFB` 反馈比与转换期 FPWM 方案，不在未验证前恢复 PFM。
 - **20 V 升压斜坡**：TPS55288 从低电压单步跳到 15/20 V 会在 FUSB302 I2C 上产生瞬态错误（`i2cErr=5`、VBUS 状态读取失败），导致 `vbus_invalid` 或 `ps_rdy` 失败；改为按 2 V 步进、每步等待 5 ms 后，5→20 V、9→20 V、12→20 V、15→20 V 均能稳定建立 20 V 合同。
 - **Source_Capabilities 重发**：只在 Advertise/WaitRequest 阶段周期性重发；进入 Ready 后不再主动重发，避免 Sink 反复重新 Request 造成合同循环。
 - **LoadLynx 实测（空载协议）**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 的 `fixed_pdos`，首阶段 PDO 上限为 3 A，输入预算会进一步裁剪电流；逐个请求各档允许电流均建立对应合同；多轮 5↔20 V 与 9/12/15→20 V 切换均 `contract_ready`，Source `fault=none`、`restarts=0`、`i2cErr=0`，LoadLynx `enable=false`（未使能负载）。U17 与 LoadLynx 空载读数一致：5 V 约 4.98–5.01 V、9 V 约 8.98–9.00 V、12 V 约 11.97 V、15 V 约 14.94–14.96 V、20 V 约 19.94–19.97 V；未做带载测试。
@@ -69,6 +69,7 @@
 - USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、3 A 空载合同建立、输入预算门控和 5 A 线缆发现；按当前阶段要求未做带载测试。尚未用协议分析仪核对全部 PD 时序，也未验证 20 V / 5 A 满载 100 W 与 5 A 板级热/电气资格。
 - LoadLynx 的已发布 `loadlynx pd set` CLI 要求 USB/devd transport，而当前保存设备只有 LAN transport；本次通过 LoadLynx 的 HTTP/Web PD 设置接口切换 PDO，不将该方式视为已发布 CLI 能力。
 - PPS Source 与完整 5 A / 100 W 交付仍未实现或验证。
+- USB5 当前 Fixed Source 报文头仍为 PD 2.0（`SPECREV=01b`）；达到 [ADR 0006](../../adr/0006-usb-interface-spec-baseline.md) 与 `./SPEC.md` 的 USB PD R3.1 V1.8 基线需要 Revision 3.x（`SPECREV=10b`）报文、FUSB302B `Rev30` 验证与 PPS 实现。
 
 ## Related Changes
 

@@ -7,7 +7,7 @@
 | 层级 | 结论 | 边界 |
 | --- | --- | --- |
 | 本地 `crates/fusb302`（0.2.2 + patch） | 支持 Source PHY | Source role、DFP、Rp、VCONN、Source toggle（Source 模式仅对 Rd 停止）、PD FIFO TX/RX、VBUS comparator；不含 PD policy 或 VBUS 控制。 |
-| FUSB302BMPX | 可作为 Source PHY 使用 | 官方数据手册以 PD 2.0 为标称能力；`fusb302` 提供显式 `PdRevision::Rev30` opt-in，实际 PD 3.0/PPS 互操作由目标硬件验证。 |
+| FUSB302BMPX | 可作为 Source PHY 使用 | 官方数据手册以 PD 2.0 为标称能力；`fusb302` 提供显式 `PdRevision::Rev30` opt-in，实际 PD 3.1 SPR/PPS（Revision 3.x）互操作由目标硬件验证。 |
 | `tps-husb` | 目标为 Fixed + PPS Source | U11 由 MCU 运行 Source policy，TPS55288 负责输出电压和限流，GPIO36/37 负责 VBUS/TPS 安全联动。 |
 
 ## 已有 crate API
@@ -31,9 +31,9 @@
 - 当前已实现 SOP' `Discover Identity`（SVID `0xFF00`）与 VCONN 线缆发现，并依据 Cable VDO 的 5 A 位记录线缆能力；首阶段上限为 3 A / 60 W。已实现输入功率预算裁剪（输入合同 × 80% 效率 − 1 W 系统余量），板级热/电气资格门控尚未实现。
 - 产品最终目标是 Fixed + PPS Source：Fixed 保持上述五个主要档位；PPS 支持 3.3–21 V、20 mV 步进，电流以 50 mA 步进，单次请求不超过 5 A 和 100 W。超过首阶段 3 A / 60 W 的广告必须通过 5 A 线缆身份、可信输入功率预算、TPS55288 工作点、已资格验证的板级热/电气范围和无故障状态的正向检查；任一条件未知或不满足时限制为不超过 3 A / 60 W，且不广告超过该预算的 PPS APDO。PPS 仍是最终必须完成的能力，不因回退广告而免除实现和互操作验收。
 
-## FUSB302B PD 3.0/PPS 证据边界
+## FUSB302B PD 3.1 SPR/PPS（Revision 3.x）证据边界
 
-公开资料中存在 FUSB302B 实际参与 PD 3.0/PPS 的成功案例。`PD_Micro` 使用 FUSB302 实现 PD 3.0 PPS，公开说明包含 Fixed PDO 选择、PPS 电压/电流设置和运行时 PPS 调节；其 issue 记录描述了一个 FUSB302 breakout、多个 PD 3.0 充电器/线缆、PPS 电压设置和限流负载测试，并报告了后续需修复的长时运行计时问题。`usb-pd-arduino` 的公开讨论明确区分 FUSB302 的 PHY/协议分层，并称其实现支持 PPS。上述案例主要是 Sink，不直接证明本项目 Source 已完成，但证明“FUSB302B 不能实现 PPS”不是成立的工程结论。
+公开资料中存在 FUSB302B 实际参与 PD 3.0/PPS 的成功案例。`PD_Micro` 使用 FUSB302 实现 PD 3.0 PPS，公开说明包含 Fixed PDO 选择、PPS 电压/电流设置和运行时 PPS 调节；其 issue 记录描述了一个 FUSB302 breakout、多个 PD 3.0 充电器/线缆、PPS 电压设置和限流负载测试，并报告了后续需修复的长时运行计时问题。`usb-pd-arduino` 的公开讨论明确区分 FUSB302 的 PHY/协议分层，并称其实现支持 PPS。上述案例主要是 Sink，不直接证明本项目 Source 已完成，但证明“FUSB302B 不能实现 PPS”不是成立的工程结论。本项目输出基线为 USB PD R3.1 V1.8 的 SPR 子集（Fixed + PPS，不含 EPR）；PD 3.0/PPS 的公开案例只作为 FUSB302B 承载 Revision 3.x PPS 的旁证。
 
 同时存在明确的兼容性风险：FUSB302B 官方数据手册将硬件 GoodCRC 标记为 USB PD 2.0，并将 `SPECREV=10` 标为 Do Not Use；`fusb302` 上游因此把 `PdRevision::Rev30` 设计为 FUSB302BMPX 的显式 opt-in，而不是通用 B-family 默认行为。该风险必须通过本项目实际 U11、目标 Sink、线缆和协议分析仪验证解决，不能用 mock test 替代。
 
