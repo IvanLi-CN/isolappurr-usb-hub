@@ -251,11 +251,6 @@ where
             .await
     }
 
-    /// Read the CC comparator after [`Self::configure_cc_measurement`].
-    pub async fn read_cc_comparator(&mut self) -> Result<bool, Error<I2C::Error>> {
-        Ok(self.read_register(Register::Status0).await? & STATUS0_COMP != 0)
-    }
-
     /// Write all three interrupt-mask registers as one explicit PHY setting.
     pub async fn set_interrupt_masks(
         &mut self,

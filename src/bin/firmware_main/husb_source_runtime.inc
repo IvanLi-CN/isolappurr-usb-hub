@@ -48,12 +48,12 @@ async fn source_session(
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
         board_max_current_ma, cable_current_ma, decode_request, input_power_budget_mw,
-        next_ramp_setpoint_mv, rail_within_contract, source_header, SourceAction, SourceEvent,
+        last_rail_sample_accepts_5v, next_ramp_setpoint_mv, power_ready_within_deadlines,
+        rail_sample_after_read, rail_within_contract, source_header, SourceAction, SourceEvent,
         SourcePolicy, SourceState,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
-        PD_SRC_READY_MAX_MS, PD_SRC_SETTLE_MAX_MS, PD_SRC_TRANSITION_WAIT_MS,
-        PD_SRC_TRANS_REQ_MAX_MS, SOURCE_RAMP_STEP_DELAY_MS,
+        PD_SRC_SETTLE_MAX_MS, PD_SRC_TRANSITION_WAIT_MS, SOURCE_RAMP_STEP_DELAY_MS,
     };
     use isolapurr_usb_hub::pd_i2c::tps55288::{
         apply_light_load_mode, apply_setpoint, TpsApplyState,
@@ -536,11 +536,11 @@ async fn source_session(
             Timer::after_millis(5).await;
             // A failed read clears the previous sample; only the last
             // successful INA226 sample may confirm VBUS.
-            rail_mv = read_rail_mv(tps_i2c).await.ok();
+            rail_mv = rail_sample_after_read(read_rail_mv(tps_i2c).await);
         }
         let (tps_mode, tps_status) = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
-        if matches!(rail_mv, Some(sample) if rail_within_contract(sample, 5_000)) {
+        if last_rail_sample_accepts_5v(rail_mv) {
             Ok(())
         } else {
             Err(SOURCE_FAULT_VBUS_INVALID)
@@ -681,7 +681,10 @@ async fn source_session(
         };
         available_power_mw = budget_mw;
         source_input_budget_mw(available_power_mw);
-        policy = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw);
+        let Some(new_policy) = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw) else {
+            fail_and_return!(SOURCE_FAULT_INPUT_BUDGET);
+        };
+        policy = new_policy;
         capabilities = policy.capabilities().encode();
         let external_vbus = match vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await {
             Ok(above) => above,
@@ -804,7 +807,10 @@ async fn source_session(
                         {
                             fail_and_return!(SOURCE_FAULT_HARD_RESET);
                         }
-                        policy = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw);
+                        let Some(new_policy) = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw) else {
+                            fail_and_return!(SOURCE_FAULT_HARD_RESET);
+                        };
+                        policy = new_policy;
                         capabilities = policy.capabilities().encode();
                         message_id = 0;
                         current_contract_mv = 5_000;
@@ -972,10 +978,6 @@ async fn source_session(
                     let transition_start = Instant::now();
                     let settle_deadline =
                         transition_start + Duration::from_millis(PD_SRC_SETTLE_MAX_MS);
-                    let ready_deadline =
-                        transition_start + Duration::from_millis(PD_SRC_READY_MAX_MS);
-                    let ps_rdy_deadline =
-                        accept_goodcrc_at + Duration::from_millis(PD_SRC_TRANS_REQ_MAX_MS);
                     // Large single-step boosts couple a transient into the
                     // FUSB302 I2C link. Ramp in 2 V steps while keeping the
                     // negotiated current limit so 20 V transitions stay inside
@@ -1032,9 +1034,13 @@ async fn source_session(
                         && tps_ready
                         && final_rail_ok;
                     let ready_now = Instant::now();
-                    if vbus_ready
-                        && ready_now < ready_deadline
-                        && ready_now < ps_rdy_deadline
+                    let ready_elapsed_ms = ready_now.duration_since(transition_start).as_millis();
+                    let ps_rdy_elapsed_ms = ready_now.duration_since(accept_goodcrc_at).as_millis();
+                    if power_ready_within_deadlines(
+                        vbus_ready,
+                        ready_elapsed_ms,
+                        ps_rdy_elapsed_ms,
+                    )
                         && matches!(policy.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy)
                     {
                         current_contract_mv = contract.voltage_mv;

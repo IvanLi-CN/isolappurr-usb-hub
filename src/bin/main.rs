@@ -17,8 +17,9 @@ mod mcu_temperature;
 #[cfg(feature = "board_tps_sw")]
 mod spi_device;
 
-// Enable heap allocations (String, Vec, etc.) for firmware components that
-// require them, including the optional Wi‑Fi + mDNS + HTTP runtime.
+// Enable heap allocations (String, Vec, etc.) only when the experimental
+// net_http feature is used for Wi‑Fi + mDNS + HTTP (Plan #0003).
+#[cfg(feature = "net_http")]
 extern crate alloc;
 
 // Optional Wi‑Fi + mDNS + HTTP support; compiled only when `net_http` feature is set.

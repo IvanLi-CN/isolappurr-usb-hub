@@ -38,7 +38,7 @@
 - **LoadLynx 实测（空载协议）**：`/api/v1/pd` 返回 `attached=true` 和 5/9/12/15/20 V 的 `fixed_pdos`，首阶段 PDO 上限为 3 A，输入预算会进一步裁剪电流；逐个请求各档允许电流均建立对应合同；多轮 5↔20 V 与 9/12/15→20 V 切换均 `contract_ready`，Source `fault=none`、`restarts=0`、`i2cErr=0`，LoadLynx `enable=false`（未使能负载）。U17 与 LoadLynx 空载读数一致：5 V 约 4.98–5.01 V、9 V 约 8.98–9.00 V、12 V 约 11.97 V、15 V 约 14.94–14.96 V、20 V 约 19.94–19.97 V；未做带载测试。
 - **5 A 线缆发现**：附着后在非 Rd 的 CC 上开启 VCONN，向 SOP' 发送 SVID `0xFF00` 的 Structured VDM Discover Identity；当前 6 A 线缆的 SOP' 返回 Cable VDO `0x00080050`（Vbus Current Handling Capability = 5 A）。未发现 SOP'' 响应时按 PD 一致性测试 `TD.PD.SRC3.E22` 的 SOP' 判定接受 5 A；若 SOP'' 有响应则要求其也报告 5 A，否则回退 3 A。线缆未响应时回退 3 A。
 - **首阶段 3 A 上限**：5 A 线缆身份会被发现并记录，但板级保守 profile 将 PDO 电流上限限制为 3 A / 60 W；5 A / 100 W 广告仍需后续板级资格 profile 与实测验证。
-- **输入预算门控**：输入预算按上游 `input_pd_contract()` 计算：`input_mw = voltage_mv * current_ma / 1000`，`output_budget = input_mw * 80% - 1000 mW`；预算未知或低于 100 mW 时进入 `input_budget` 故障并保持 VBUS/TPS 关闭且不广告。PDO 电流按 `min(3 A, 60 W / voltage, output_budget / voltage)` 向下取整到 10 mA。默认 9 V / 1 A 输入预算 6200 mW，对应 5/9/12/15/20 V 电流上限约 1240/680/510/410/310 mA；未做带载测试。
+- **输入预算门控**：输入预算按上游 `input_pd_contract()` 计算：`input_mw = voltage_mv * current_ma / 1000`，`output_budget = input_mw * 80% - 1000 mW`；预算未知或低于 200 mW 时进入 `input_budget` 故障并保持 VBUS/TPS 关闭且不广告。PDO 电流按 `min(3 A, 60 W / voltage, output_budget / voltage)` 向下取整到 10 mA。默认 9 V / 1 A 输入预算 6200 mW，对应 5/9/12/15/20 V 电流上限约 1240/680/510/410/310 mA；未做带载测试。
 
 ## Verification Commands
 
