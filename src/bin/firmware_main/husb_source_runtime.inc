@@ -47,39 +47,23 @@ async fn source_session(
     use fusb302::InterruptMasks;
     use isolapurr_firmware_core::pd_i2c::PowerSetpoint;
     use isolapurr_firmware_core::pd_source::{
-        decode_request, source_header, SourceAction, SourceEvent, SourcePolicy, SourceState,
-        MAX_CURRENT_MA_5A,
+        board_max_current_ma, cable_current_ma, decode_request, input_power_budget_mw,
+        next_ramp_setpoint_mv, rail_within_contract, source_header, SourceAction, SourceEvent,
+        SourcePolicy, SourceState,
         PD_CONTROL_ACCEPT, PD_CONTROL_GET_SOURCE_CAP, PD_CONTROL_PS_RDY, PD_CONTROL_REJECT,
         PD_CONTROL_SOFT_RESET, PD_DATA_REQUEST, PD_DATA_SOURCE_CAPABILITIES,
+        PD_SRC_READY_MAX_MS, PD_SRC_SETTLE_MAX_MS, PD_SRC_TRANSITION_WAIT_MS,
+        PD_SRC_TRANS_REQ_MAX_MS, SOURCE_RAMP_STEP_DELAY_MS,
     };
     use isolapurr_usb_hub::pd_i2c::tps55288::{
         apply_light_load_mode, apply_setpoint, TpsApplyState,
     };
     use isolapurr_usb_hub::power_config::LightLoadMode;
 
-    // USB PD R3.2 Table 7.23 SPR timing limits.
-    const PD_SRC_TRANSITION_WAIT_MS: u64 = 30;
-    const PD_SRC_SETTLE_MAX_MS: u64 = 275;
-    const PD_SRC_READY_MAX_MS: u64 = 285;
-    const PD_SRC_TRANS_REQ_MAX_MS: u64 = 325;
-
-    // Conservative first-stage board profile. 5 A / 100 W advertising needs a
-    // separately qualified board/thermal profile and stays disabled here.
-    const BOARD_CONVERSION_EFFICIENCY_PERCENT: u32 = 80;
-    const BOARD_SYSTEM_RESERVE_MW: u32 = 1_000;
-    const BOARD_CONSERVATIVE_MAX_CURRENT_MA: u16 = 3_000;
-    const BOARD_MIN_OUTPUT_BUDGET_MW: u32 = 100;
-
-    fn input_power_budget_mw() -> Option<u32> {
+    fn current_input_power_budget_mw() -> Option<u32> {
         let contract =
             isolapurr_usb_hub::pd_i2c::usbpd_adapter::input_pd_contract()?;
-        let input_mw = contract
-            .voltage_mv
-            .saturating_mul(contract.current_ma)
-            / 1_000;
-        let converted_mw = input_mw.saturating_mul(BOARD_CONVERSION_EFFICIENCY_PERCENT) / 100;
-        let budget_mw = converted_mw.saturating_sub(BOARD_SYSTEM_RESERVE_MW);
-        (budget_mw >= BOARD_MIN_OUTPUT_BUDGET_MW).then_some(budget_mw)
+        input_power_budget_mw(contract.voltage_mv, contract.current_ma)
     }
 
     fn source_setpoint_fault<E>(error: &tps55288::Error<E>) -> u8 {
@@ -227,6 +211,7 @@ async fn source_session(
             fusb302::CcPin::Cc2 => fusb302::CcPin::Cc1,
         };
         if phy.set_vconn(Some(vconn_cc)).await.is_err() {
+            let _ = phy.set_vconn(None).await;
             source_cable_vconn(false);
             return (0, 0, 0, 0);
         }
@@ -313,15 +298,7 @@ async fn source_session(
                 }
             }
         }
-        let sop_prime_5a = (plugs & 0b01) != 0 && ((vdo1 >> 5) & 0x3) == 2;
-        let sop_double_ok = (plugs & 0b10) == 0 || ((vdo2 >> 5) & 0x3) == 2;
-        let current_ma = if sop_prime_5a && sop_double_ok {
-            MAX_CURRENT_MA_5A
-        } else if plugs != 0 {
-            3_000
-        } else {
-            0
-        };
+        let current_ma = cable_current_ma(plugs, vdo1, vdo2);
         (current_ma, plugs, vdo1, vdo2)
     }
 
@@ -426,13 +403,6 @@ async fn source_session(
         }
     }
 
-    /// PD vSrcNew static window: 95%-105% of the negotiated Fixed PDO voltage.
-    fn rail_within_contract(rail_mv: u16, target_mv: u16) -> bool {
-        let lower = (target_mv as u32 * 95) / 100;
-        let upper = (target_mv as u32 * 105) / 100;
-        (rail_mv as u32) >= lower && (rail_mv as u32) <= upper
-    }
-
     async fn rail_report(i2c: &mut HusbI2cDevice) -> (u8, u8) {
         let mut monitor = ina226::INA226::new(
             &mut *i2c,
@@ -495,6 +465,21 @@ async fn source_session(
         }
     }
 
+    async fn fail_source<I2C>(
+        phy: &mut fusb302::Fusb302<I2C>,
+        tps_i2c: &mut HusbI2cDevice,
+        tps_state: &mut TpsApplyState,
+        vbus_gate: &mut esp_hal::gpio::Output<'static>,
+        ce_tps: &mut esp_hal::gpio::Output<'static>,
+        fault: u8,
+    ) where
+        I2C: embedded_hal_async::i2c::I2c,
+    {
+        let _ = phy.set_vconn(None).await;
+        source_fault(fault);
+        disable(tps_i2c, tps_state, vbus_gate, ce_tps).await;
+    }
+
     async fn wait_vbus_safe0v(i2c: &mut HusbI2cDevice) -> bool {
         for _ in 0..130 {
             Timer::after_millis(5).await;
@@ -549,9 +534,9 @@ async fn source_session(
         let mut rail_mv: Option<u16> = None;
         for _ in 0..40 {
             Timer::after_millis(5).await;
-            if let Ok(sample) = read_rail_mv(tps_i2c).await {
-                rail_mv = Some(sample);
-            }
+            // A failed read clears the previous sample; only the last
+            // successful INA226 sample may confirm VBUS.
+            rail_mv = read_rail_mv(tps_i2c).await.ok();
         }
         let (tps_mode, tps_status) = rail_report(tps_i2c).await;
         source_rail(rail_mv.unwrap_or(0), tps_mode, tps_status);
@@ -583,6 +568,13 @@ async fn source_session(
     let mut available_power_mw: u32;
     let mut capabilities: [u8; 20];
     let mut policy: SourcePolicy;
+
+    macro_rules! fail_and_return {
+        ($fault:expr) => {{
+            fail_source(&mut phy, tps_i2c, &mut tps_state, vbus_gate, ce_tps, $fault).await;
+            return;
+        }};
+    }
 
     loop {
         let toggle = match phy.take_toggle_result().await {
@@ -679,18 +671,13 @@ async fn source_session(
         // confirmed 5 A cable the Source stays at the safe 3 A limit.
         let (cable_current_ma, plugs, vdo1, vdo2) = discover_cable(&mut phy, active_cc).await;
         source_cable(cable_current_ma, plugs, vdo1, vdo2);
-        let cable_max_current_ma = if cable_current_ma >= MAX_CURRENT_MA_5A {
-            MAX_CURRENT_MA_5A
-        } else {
-            3_000
-        };
-        max_current_ma = cable_max_current_ma.min(BOARD_CONSERVATIVE_MAX_CURRENT_MA);
+        // First-stage profile caps all PDOs at 3 A. A discovered 5 A cable is
+        // recorded, but 5 A advertising stays disabled until board qualification.
+        max_current_ma = board_max_current_ma(cable_current_ma);
         source_max_current(max_current_ma);
-        let Some(budget_mw) = input_power_budget_mw() else {
+        let Some(budget_mw) = current_input_power_budget_mw() else {
             source_input_budget_mw(0);
-            source_fault(SOURCE_FAULT_INPUT_BUDGET);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
+            fail_and_return!(SOURCE_FAULT_INPUT_BUDGET);
         };
         available_power_mw = budget_mw;
         source_input_budget_mw(available_power_mw);
@@ -699,15 +686,11 @@ async fn source_session(
         let external_vbus = match vbus_above(&mut phy, fusb302::VbusThreshold::VSAFE5, active_cc).await {
             Ok(above) => above,
             Err(()) => {
-                source_fault(SOURCE_FAULT_VBUS_INVALID);
-                disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                return;
+                fail_and_return!(SOURCE_FAULT_VBUS_INVALID);
             }
         };
         if !matches!(policy.handle(SourceEvent::Attach { external_vbus }), SourceAction::EnableVbus5V) {
-            source_fault(SOURCE_FAULT_EXTERNAL_VBUS);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
+            fail_and_return!(SOURCE_FAULT_EXTERNAL_VBUS);
         }
         if let Err(fault) = enable_5v_output(
             tps_i2c,
@@ -718,17 +701,13 @@ async fn source_session(
         )
         .await
         {
-            source_fault(fault);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
+            fail_and_return!(fault);
         }
         source_stage(SOURCE_STAGE_VBUS_5V);
         // U17 INA226 on VOUT_TPS is the output-voltage confirmation source.
         // A failed or out-of-window INA226 read must never report VBUS valid.
         if !matches!(policy.handle(SourceEvent::VbusValid), SourceAction::SendSourceCapabilities) {
-            source_fault(SOURCE_FAULT_VBUS_INVALID);
-            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-            return;
+            fail_and_return!(SOURCE_FAULT_VBUS_INVALID);
         }
         // A sink may still be bringing up its PD receiver when VBUS first
         // becomes valid. Keep the 5 V source alive and repeat the initial
@@ -823,9 +802,7 @@ async fn source_session(
                         .await
                         .is_err()
                         {
-                            source_fault(SOURCE_FAULT_HARD_RESET);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_HARD_RESET);
                         }
                         policy = SourcePolicy::new_with_power_budget(max_current_ma, available_power_mw);
                         capabilities = policy.capabilities().encode();
@@ -841,25 +818,19 @@ async fn source_session(
                             }),
                             SourceAction::EnableVbus5V
                         ) {
-                            source_fault(SOURCE_FAULT_HARD_RESET);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_HARD_RESET);
                         }
                         if !matches!(
                             policy.handle(SourceEvent::VbusValid),
                             SourceAction::SendSourceCapabilities
                         ) {
-                            source_fault(SOURCE_FAULT_HARD_RESET);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_HARD_RESET);
                         }
                         if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
                             .await
                             .is_err()
                         {
-                            source_fault(SOURCE_FAULT_TRANSMIT);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_TRANSMIT);
                         }
                         source_advertised(5);
                         source_stage(SOURCE_STAGE_ADVERTISED);
@@ -880,9 +851,7 @@ async fn source_session(
                     let attached = match cc_attached(&mut phy, active_cc).await {
                         Ok(attached) => attached,
                         Err(()) => {
-                            source_fault(SOURCE_FAULT_RECEIVE);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_RECEIVE);
                         }
                     };
                     if !attached {
@@ -917,9 +886,7 @@ async fn source_session(
                     continue;
                 }
                 Err(_) => {
-                    source_fault(SOURCE_FAULT_RECEIVE);
-                    disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                    return;
+                    fail_and_return!(SOURCE_FAULT_RECEIVE);
                 }
             };
             if packet.sop() != fusb302::SopType::Sop {
@@ -959,9 +926,7 @@ async fn source_session(
                         .await
                         .is_err()
                     {
-                        source_fault(SOURCE_FAULT_TRANSMIT);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
                 }
                 SourceAction::AcceptSoftReset => {
@@ -969,18 +934,14 @@ async fn source_session(
                     // transmitter MessageIDCounter to zero before Accept.
                     message_id = 0;
                     if send(&mut phy, PD_CONTROL_ACCEPT, message_id, &[]).await.is_err() {
-                        source_fault(SOURCE_FAULT_TRANSMIT);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
                     message_id = (message_id + 1) & 7;
                     if send_source_capabilities(&mut phy, &mut message_id, &capabilities)
                         .await
                         .is_err()
                     {
-                        source_fault(SOURCE_FAULT_TRANSMIT);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
                     source_advertised(5);
                     source_stage(SOURCE_STAGE_ADVERTISED);
@@ -988,17 +949,13 @@ async fn source_session(
                 SourceAction::SendReject => {
                     source_reject();
                     if send(&mut phy, PD_CONTROL_REJECT, message_id, &[]).await.is_err() {
-                        source_fault(SOURCE_FAULT_TRANSMIT);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
                     message_id = (message_id + 1) & 7;
                 }
                 SourceAction::SendAccept => {
                     if send(&mut phy, PD_CONTROL_ACCEPT, message_id, &[]).await.is_err() {
-                        source_fault(SOURCE_FAULT_TRANSMIT);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_TRANSMIT);
                     }
                     // send() returns after I_TXSENT, which the FUSB302B sets
                     // only after it received the GoodCRC for the Accept.
@@ -1024,20 +981,17 @@ async fn source_session(
                     // negotiated current limit so 20 V transitions stay inside
                     // the PHY's operating envelope.
                     let mut ramp_mv = current_contract_mv;
-                    while contract.voltage_mv > ramp_mv + 2_000 {
-                        ramp_mv += 2_000;
+                    while let Some(next_mv) =
+                        next_ramp_setpoint_mv(ramp_mv, contract.voltage_mv)
+                    {
+                        ramp_mv = next_mv;
                         if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: ramp_mv, i_lim_ma: contract.max_current_ma }).await {
-                            source_fault(source_setpoint_fault(&error));
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(source_setpoint_fault(&error));
                         }
-                        Timer::after_millis(5).await;
+                        Timer::after_millis(SOURCE_RAMP_STEP_DELAY_MS).await;
                     }
                     if let Err(error) = apply_setpoint(tps_i2c, &mut tps_state, PowerSetpoint { output_enabled: true, discharge_enabled: false, v_out_mv: contract.voltage_mv, i_lim_ma: contract.max_current_ma }).await {
-                        source_fault(source_setpoint_fault(&error));
-
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(source_setpoint_fault(&error));
                     }
                     source_contract(contract.voltage_mv, contract.max_current_ma);
                     source_stage(SOURCE_STAGE_POWER_CONFIGURED);
@@ -1085,24 +1039,18 @@ async fn source_session(
                     {
                         current_contract_mv = contract.voltage_mv;
                         if send(&mut phy, PD_CONTROL_PS_RDY, message_id, &[]).await.is_err() {
-                            source_fault(SOURCE_FAULT_PS_RDY);
-                            disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                            return;
+                            fail_and_return!(SOURCE_FAULT_PS_RDY);
                         }
                         message_id = (message_id + 1) & 7;
                         source_stage(SOURCE_STAGE_CONTRACT_READY);
                     } else {
-                        source_fault(SOURCE_FAULT_VBUS_INVALID);
-                        disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                        return;
+                        fail_and_return!(SOURCE_FAULT_VBUS_INVALID);
                     }
                 }
                 SourceAction::EnableVbus5V
                 | SourceAction::ConfigureOutput { .. }
                 | SourceAction::SendPsRdy => {
-                    source_fault(SOURCE_FAULT_PROTOCOL);
-                    disable(tps_i2c, &mut tps_state, vbus_gate, ce_tps).await;
-                    return;
+                    fail_and_return!(SOURCE_FAULT_PROTOCOL);
                 }
                 SourceAction::None => {}
             }

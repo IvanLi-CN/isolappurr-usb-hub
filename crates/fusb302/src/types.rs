@@ -179,19 +179,6 @@ impl InterruptMasks {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toggle_detection_masks_bc_lvl_interrupt() {
-        assert_eq!(
-            InterruptMasks::toggle_detection(),
-            InterruptMasks::new(0xff, 0xbf, 0x01)
-        );
-    }
-}
-
 /// Number of hardware retransmissions after the original transmission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

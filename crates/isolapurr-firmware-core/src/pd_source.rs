@@ -1,8 +1,18 @@
 //! Fixed-PDO USB-PD Source policy and wire-format helpers for `tps-husb`.
 
 pub const FIXED_PDO_VOLTAGES_MV: [u16; 5] = [5_000, 9_000, 12_000, 15_000, 20_000];
-pub const INITIAL_MAX_CURRENT_MA: u16 = 3_000;
 pub const MAX_CURRENT_MA_5A: u16 = 5_000;
+pub const CABLE_CURRENT_3A_MA: u16 = 3_000;
+pub const BOARD_CONSERVATIVE_MAX_CURRENT_MA: u16 = 3_000;
+pub const BOARD_CONVERSION_EFFICIENCY_PERCENT: u32 = 80;
+pub const BOARD_SYSTEM_RESERVE_MW: u32 = 1_000;
+pub const BOARD_MIN_OUTPUT_BUDGET_MW: u32 = 100;
+pub const SOURCE_RAMP_STEP_MV: u16 = 2_000;
+pub const SOURCE_RAMP_STEP_DELAY_MS: u64 = 5;
+pub const PD_SRC_TRANSITION_WAIT_MS: u64 = 30;
+pub const PD_SRC_SETTLE_MAX_MS: u64 = 275;
+pub const PD_SRC_READY_MAX_MS: u64 = 285;
+pub const PD_SRC_TRANS_REQ_MAX_MS: u64 = 325;
 pub const PD_DATA_SOURCE_CAPABILITIES: u8 = 1;
 pub const PD_DATA_REQUEST: u8 = 2;
 pub const PD_CONTROL_ACCEPT: u8 = 3;
@@ -36,10 +46,6 @@ pub struct FixedPdoSet {
     entries: [FixedPdo; 5],
 }
 impl FixedPdoSet {
-    pub const fn for_max_current_ma(max_current_ma: u16) -> Self {
-        Self::for_power_budget_mw(max_current_ma, max_current_ma as u32 * 20)
-    }
-
     /// Build the Fixed PDO set for a cable limit and a conservative output
     /// power budget. The advertised current per voltage is bounded by the
     /// cable/port limit and by `available_power_mw / voltage`.
@@ -68,9 +74,6 @@ impl FixedPdoSet {
         }
         Self { entries }
     }
-    pub const fn initial() -> Self {
-        Self::for_max_current_ma(INITIAL_MAX_CURRENT_MA)
-    }
     pub const fn get(self, index: usize) -> Option<FixedPdo> {
         if index < self.entries.len() {
             Some(self.entries[index])
@@ -88,6 +91,56 @@ impl FixedPdoSet {
         }
         payload
     }
+}
+
+/// Convert the input PD contract into the conservative first-stage output
+/// budget. Returns `None` when the resulting budget is below the minimum
+/// usable output budget.
+pub fn input_power_budget_mw(input_voltage_mv: u32, input_current_ma: u32) -> Option<u32> {
+    let input_mw = input_voltage_mv.saturating_mul(input_current_ma) / 1_000;
+    let converted_mw = input_mw.saturating_mul(BOARD_CONVERSION_EFFICIENCY_PERCENT) / 100;
+    let budget_mw = converted_mw.saturating_sub(BOARD_SYSTEM_RESERVE_MW);
+    (budget_mw >= BOARD_MIN_OUTPUT_BUDGET_MW).then_some(budget_mw)
+}
+
+/// PD vSrcNew static window: 95%-105% of the negotiated Fixed PDO voltage.
+pub fn rail_within_contract(rail_mv: u16, target_mv: u16) -> bool {
+    let lower = (target_mv as u32 * 95) / 100;
+    let upper = (target_mv as u32 * 105) / 100;
+    (rail_mv as u32) >= lower && (rail_mv as u32) <= upper
+}
+
+/// Decode the advertised cable current from the SOP' and optional SOP''
+/// Cable VDOs. A 5 A SOP' plug must be confirmed by any responding SOP'' plug;
+/// otherwise the cable is limited to 3 A or reported as unmarked (0).
+pub fn cable_current_ma(plugs: u8, vdo1: u32, vdo2: u32) -> u16 {
+    let sop_prime_5a = (plugs & 0b01) != 0 && ((vdo1 >> 5) & 0x3) == 2;
+    let sop_double_ok = (plugs & 0b10) == 0 || ((vdo2 >> 5) & 0x3) == 2;
+    if sop_prime_5a && sop_double_ok {
+        MAX_CURRENT_MA_5A
+    } else if plugs != 0 {
+        CABLE_CURRENT_3A_MA
+    } else {
+        0
+    }
+}
+
+/// Apply the conservative first-stage board cap to a discovered cable limit.
+/// A cable without a 5 A e-marker still gets the USB Type-C 3 A default.
+pub fn board_max_current_ma(cable_current_ma: u16) -> u16 {
+    let cable_limit = if cable_current_ma >= MAX_CURRENT_MA_5A {
+        MAX_CURRENT_MA_5A
+    } else {
+        CABLE_CURRENT_3A_MA
+    };
+    cable_limit.min(BOARD_CONSERVATIVE_MAX_CURRENT_MA)
+}
+
+/// Return the next intermediate setpoint for a large upward voltage change.
+/// `None` means the final target can be applied directly.
+pub fn next_ramp_setpoint_mv(current_mv: u16, target_mv: u16) -> Option<u16> {
+    let next = current_mv.saturating_add(SOURCE_RAMP_STEP_MV);
+    (target_mv > next).then_some(next)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,19 +222,7 @@ pub struct SourcePolicy {
     capabilities: FixedPdoSet,
     pending_contract: Option<FixedPdo>,
 }
-impl Default for SourcePolicy {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 impl SourcePolicy {
-    pub const fn new() -> Self {
-        Self::new_with_max_current_ma(INITIAL_MAX_CURRENT_MA)
-    }
-    pub const fn new_with_max_current_ma(max_current_ma: u16) -> Self {
-        Self::new_with_power_budget(max_current_ma, max_current_ma as u32 * 20)
-    }
-
     pub const fn new_with_power_budget(max_current_ma: u16, available_power_mw: u32) -> Self {
         Self {
             state: SourceState::Detached,
@@ -285,9 +326,24 @@ impl SourcePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_pdos() -> FixedPdoSet {
+        FixedPdoSet::for_power_budget_mw(
+            BOARD_CONSERVATIVE_MAX_CURRENT_MA,
+            BOARD_CONSERVATIVE_MAX_CURRENT_MA as u32 * 20,
+        )
+    }
+
+    fn default_policy() -> SourcePolicy {
+        SourcePolicy::new_with_power_budget(
+            BOARD_CONSERVATIVE_MAX_CURRENT_MA,
+            BOARD_CONSERVATIVE_MAX_CURRENT_MA as u32 * 20,
+        )
+    }
+
     #[test]
     fn initial_pdos_cover_required_voltages_and_power_cap() {
-        let pdos = FixedPdoSet::initial();
+        let pdos = default_pdos();
         let expected = [
             FixedPdo::new(5000, 3000),
             FixedPdo::new(9000, 3000),
@@ -304,7 +360,7 @@ mod tests {
     }
     #[test]
     fn fixed_pdo_wire_encoding_uses_pd_units() {
-        let payload = FixedPdoSet::initial().encode();
+        let payload = default_pdos().encode();
         let raw = [
             0x0001_912c,
             0x0002_d12c,
@@ -340,7 +396,7 @@ mod tests {
     }
     #[test]
     fn accept_precedes_power_configuration_and_ps_rdy_follows_stable_power() {
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         assert_eq!(
             p.handle(SourceEvent::Attach {
                 external_vbus: false
@@ -376,7 +432,7 @@ mod tests {
     }
     #[test]
     fn external_vbus_and_invalid_rdo_are_not_accepted() {
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         assert_eq!(
             p.handle(SourceEvent::Attach {
                 external_vbus: true
@@ -384,7 +440,7 @@ mod tests {
             SourceAction::None
         );
         assert_eq!(p.state(), SourceState::Fault);
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
@@ -403,7 +459,7 @@ mod tests {
     }
     #[test]
     fn five_amp_cable_capabilities_cover_100w() {
-        let pdos = FixedPdoSet::for_max_current_ma(MAX_CURRENT_MA_5A);
+        let pdos = FixedPdoSet::for_power_budget_mw(MAX_CURRENT_MA_5A, 100_000);
         assert_eq!(
             pdos.entries(),
             [
@@ -418,7 +474,7 @@ mod tests {
     }
     #[test]
     fn five_amp_policy_accepts_five_amp_request() {
-        let mut p = SourcePolicy::new_with_max_current_ma(MAX_CURRENT_MA_5A);
+        let mut p = SourcePolicy::new_with_power_budget(MAX_CURRENT_MA_5A, 100_000);
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
@@ -444,7 +500,7 @@ mod tests {
 
     #[test]
     fn request_rejects_max_current_above_pdo_and_zero_object_position() {
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
@@ -473,22 +529,73 @@ mod tests {
     }
 
     #[test]
-    fn soft_reset_requires_accept_action() {
-        let mut p = SourcePolicy::new();
+    fn soft_reset_clears_pending_contract_and_returns_to_advertise() {
+        let mut p = default_policy();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
         p.handle(SourceEvent::VbusValid);
+        p.handle(SourceEvent::Request(SourceRequest {
+            object_position: 2,
+            operating_current_ma: 1_500,
+            max_operating_current_ma: 1_500,
+            capability_mismatch: false,
+            giveback: false,
+        }));
+        p.handle(SourceEvent::AcceptSent);
+        p.handle(SourceEvent::PowerConfigured);
+        assert_eq!(p.handle(SourceEvent::PowerReady), SourceAction::SendPsRdy);
+        assert_eq!(p.state(), SourceState::Ready);
+        assert_eq!(p.pending_contract(), Some(FixedPdo::new(9_000, 1_500)));
         assert_eq!(
             p.handle(SourceEvent::SoftReset),
             SourceAction::AcceptSoftReset
         );
         assert_eq!(p.state(), SourceState::AdvertiseCapabilities);
+        assert_eq!(p.pending_contract(), None);
+    }
+
+    #[test]
+    fn ready_request_renegotiates_contract() {
+        let mut p = default_policy();
+        p.handle(SourceEvent::Attach {
+            external_vbus: false,
+        });
+        p.handle(SourceEvent::VbusValid);
+        p.handle(SourceEvent::Request(SourceRequest {
+            object_position: 2,
+            operating_current_ma: 1_500,
+            max_operating_current_ma: 1_500,
+            capability_mismatch: false,
+            giveback: false,
+        }));
+        p.handle(SourceEvent::AcceptSent);
+        p.handle(SourceEvent::PowerConfigured);
+        p.handle(SourceEvent::PowerReady);
+        assert_eq!(
+            p.handle(SourceEvent::Request(SourceRequest {
+                object_position: 3,
+                operating_current_ma: 1_000,
+                max_operating_current_ma: 1_000,
+                capability_mismatch: false,
+                giveback: false,
+            })),
+            SourceAction::SendAccept
+        );
+        assert_eq!(p.state(), SourceState::WaitAccept);
+        assert_eq!(p.pending_contract(), Some(FixedPdo::new(12_000, 1_000)));
+        assert_eq!(
+            p.handle(SourceEvent::AcceptSent),
+            SourceAction::ConfigureOutput {
+                voltage_mv: 12_000,
+                current_ma: 1_000,
+            }
+        );
     }
 
     #[test]
     fn request_rejects_flags_and_decode_rejects_invalid_position() {
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
@@ -541,7 +648,7 @@ mod tests {
 
     #[test]
     fn decode_request_flags_reach_policy_rejection() {
-        let mut p = SourcePolicy::new();
+        let mut p = default_policy();
         p.handle(SourceEvent::Attach {
             external_vbus: false,
         });
@@ -604,5 +711,51 @@ mod tests {
             })),
             SourceAction::SendAccept
         );
+    }
+
+    #[test]
+    fn input_budget_applies_efficiency_reserve_and_minimum() {
+        assert_eq!(input_power_budget_mw(9_000, 1_000), Some(6_200));
+        assert_eq!(input_power_budget_mw(5_000, 100), None);
+        assert_eq!(input_power_budget_mw(0, 0), None);
+        assert_eq!(input_power_budget_mw(20_000, 5_000), Some(79_000));
+    }
+
+    #[test]
+    fn rail_window_includes_95_to_105_percent() {
+        assert!(rail_within_contract(4_750, 5_000));
+        assert!(!rail_within_contract(4_749, 5_000));
+        assert!(rail_within_contract(5_250, 5_000));
+        assert!(!rail_within_contract(5_251, 5_000));
+        assert!(rail_within_contract(19_000, 20_000));
+        assert!(rail_within_contract(21_000, 20_000));
+        assert!(!rail_within_contract(18_999, 20_000));
+        assert!(!rail_within_contract(21_001, 20_000));
+    }
+
+    #[test]
+    fn cable_current_requires_matching_sop_prime_and_sop_double_prime() {
+        let five_amp_vdo = 2u32 << 5;
+        let three_amp_vdo = 1u32 << 5;
+        assert_eq!(cable_current_ma(0, 0, 0), 0);
+        assert_eq!(cable_current_ma(0b01, five_amp_vdo, 0), 5_000);
+        assert_eq!(cable_current_ma(0b11, five_amp_vdo, five_amp_vdo), 5_000);
+        assert_eq!(cable_current_ma(0b11, five_amp_vdo, three_amp_vdo), 3_000);
+        assert_eq!(cable_current_ma(0b01, three_amp_vdo, 0), 3_000);
+        assert_eq!(cable_current_ma(0b10, 0, five_amp_vdo), 3_000);
+        assert_eq!(board_max_current_ma(0), 3_000);
+        assert_eq!(board_max_current_ma(3_000), 3_000);
+        assert_eq!(board_max_current_ma(5_000), 3_000);
+    }
+
+    #[test]
+    fn ramp_steps_in_2v_increments_only_for_large_upward_changes() {
+        assert_eq!(next_ramp_setpoint_mv(5_000, 20_000), Some(7_000));
+        assert_eq!(next_ramp_setpoint_mv(19_000, 20_000), None);
+        assert_eq!(next_ramp_setpoint_mv(5_000, 9_000), Some(7_000));
+        assert_eq!(next_ramp_setpoint_mv(7_000, 9_000), None);
+        assert_eq!(next_ramp_setpoint_mv(12_000, 15_000), Some(14_000));
+        assert_eq!(next_ramp_setpoint_mv(20_000, 5_000), None);
+        assert_eq!(next_ramp_setpoint_mv(20_000, 20_000), None);
     }
 }
