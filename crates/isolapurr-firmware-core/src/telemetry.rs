@@ -2,6 +2,14 @@ use crate::pd_i2c::PowerSetpoint;
 
 pub const U17_R29_SHUNT_RESISTANCE_UOHMS: u32 = 10_000;
 
+/// Convert an INA226 bus-voltage raw reading (1.25 mV/LSB) to millivolts.
+///
+/// Use u32 math: a 20 V reading is about 16000 LSB and `raw * 125` would
+/// overflow u16 above roughly 5.2 V.
+pub fn ina226_bus_voltage_mv(raw: u16) -> u16 {
+    ((u32::from(raw) * 125 + 50) / 100).min(u32::from(u16::MAX)) as u16
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field<T> {
     Ok(T),
@@ -110,7 +118,14 @@ pub fn derive_u14_meas_from_u17(u17_meas: VoltageCurrent) -> VoltageCurrent {
 
 #[cfg(test)]
 mod tests {
-    use super::{Field, VoltageCurrent, derive_u14_meas_from_u17};
+    use super::{Field, VoltageCurrent, derive_u14_meas_from_u17, ina226_bus_voltage_mv};
+
+    #[test]
+    fn converts_ina226_bus_voltage_without_u16_overflow() {
+        assert_eq!(ina226_bus_voltage_mv(4_000), 5_000);
+        assert_eq!(ina226_bus_voltage_mv(15_958), 19_948);
+        assert_eq!(ina226_bus_voltage_mv(32_767), 40_959);
+    }
 
     #[test]
     fn derives_u14_voltage_with_real_10_mohm_shunt() {

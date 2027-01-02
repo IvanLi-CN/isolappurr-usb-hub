@@ -39,7 +39,7 @@ jobs:
 
           git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
           changed="$(git diff --name-only "origin/${{ github.base_ref }}"...HEAD -- \
-            .cargo crates/isolapurr-firmware-core ld scripts src tools vendor \
+            .cargo crates/isolapurr-firmware-core crates/fusb302 ld scripts src tools vendor \
             build.rs Cargo.toml Cargo.lock)"
           if [ -n "$changed" ]; then
             echo "run_build=true" >> "$GITHUB_OUTPUT"
@@ -96,6 +96,14 @@ jobs:
           host="$(rustc +stable -vV | sed -n 's/^host: //p')"
           cargo +stable test --manifest-path crates/isolapurr-firmware-core/Cargo.toml --target "$host"
 
+      - name: Test vendored fusb302 (host)
+        if: steps.gate.outputs.run_build == 'true'
+        run: |
+          set -euo pipefail
+          host="$(rustc +stable -vV | sed -n 's/^host: //p')"
+          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --locked --target "$host"
+          cargo +stable test --manifest-path crates/fusb302/Cargo.toml --locked --features async --target "$host"
+
       - name: Install host deps
         if: steps.gate.outputs.run_build == 'true'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
@@ -116,6 +124,17 @@ jobs:
             --version "${GITHUB_REF_NAME:-dev}" \
             --git-sha "$GITHUB_SHA" \
             --build-id "$GITHUB_RUN_ID"
+
+      - name: Compile-check tps-husb firmware profile (not packaged)
+        if: steps.gate.outputs.run_build == 'true'
+        run: |
+          set -euo pipefail
+          # tps-husb is compile-checked only until the release catalog and
+          # host storage contracts include it.
+          cargo build --release \
+            --target-dir target/board_tps_husb \
+            --no-default-features \
+            --features net_http,board_tps_husb
 
       - name: Upload firmware catalog and payloads
         if: steps.gate.outputs.run_build == 'true'

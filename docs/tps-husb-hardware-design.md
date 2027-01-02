@@ -18,6 +18,8 @@ Gerber 是制造导出物，不是可编辑 PCB 源文件；保存的网表与�
 | USB-C 输出协商 | U11 FUSB302B，source PHY，`SDA/SCL`，`INT` |
 | 输出调节 | U14 TPS55288，从 `VSYS` 生成 `VOUT_TPS`；Q6 控制 `VBUS_TPS` |
 
+每个外部 USB 接口的规范基线见 [ADR 0006](adr/0006-usb-interface-spec-baseline.md) 与 [`tps-husb` 规格](specs/tps-husb-dual-pd-hardware/SPEC.md)：USB2/USB5 为 USB PD R3.1 V1.8，USB1/USB3 为 USB Type-C Release 2.2，USB4 与全部接口数据通道为 USB 2.0；仅 USB2/USB5 声明 USB PD，USB1/USB3/USB4 不声明 USB PD。
+
 设计目标为 DC 6–28 V、USB 5–28 V、输入路径 10 A；30 V 是极限检查点，
 不是已验收的连续工作点。U10 是 PD 控制器而非电源开关。U25/Q10 的单管
 连接提供反向电流阻断，但正向体二极管仍允许 `PDIN -> VSYS`，所以 USB

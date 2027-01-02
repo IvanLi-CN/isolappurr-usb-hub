@@ -10,10 +10,12 @@
 | --- | --- | --- |
 | `tps-sw` | `CH224Q + TPS55288 + SW2303` | `hardware/tps-sw/netlist.enet`；[MCU 使用规范](mcu-resource-allocation-tps-sw.md) |
 | `tps-fusb` | `FUSB302B ×2 + TPS55288`，MCU 实现 PD 3.0 Fixed + PPS | `hardware/tps-fusb/netlist.enet`；[网表检查清单](netlist/tps-fusb-checklist.md)；[硬件设计](tps-fusb-hardware-design.md)；[输入电源路径](tps-fusb-input-power-path-selection.md)；[MCU 使用规范](mcu-resource-allocation-tps-fusb.md) |
-| `tps-husb` | `HUSB311BLA + FUSB302B + LM74800-Q1 ×2 + TPS55288` | `hardware/tps-husb/netlist.enet`；[网表与 Gerber 文件清单](../hardware/tps-husb/manufacturing/2026-09-30/MANIFEST.md)；[网表检查清单](netlist/tps-husb-checklist.md)；[硬件设计](tps-husb-hardware-design.md)；[输入电源路径](tps-husb-input-power-path-selection.md)；[MCU 使用规范](mcu-resource-allocation-tps-husb.md) |
+| `tps-husb` | `HUSB311BLA + FUSB302B + LM74800-Q1 ×2 + TPS55288`；输入 PD 3.1 EPR 目标，输出 PD 3.1 SPR Fixed + PPS 目标 | `hardware/tps-husb/netlist.enet`；[网表与 Gerber 文件清单](../hardware/tps-husb/manufacturing/2026-09-30/MANIFEST.md)；[网表检查清单](netlist/tps-husb-checklist.md)；[硬件设计](tps-husb-hardware-design.md)；[输入电源路径](tps-husb-input-power-path-selection.md)；[MCU 使用规范](mcu-resource-allocation-tps-husb.md)；[USB 接口规范基线](adr/0006-usb-interface-spec-baseline.md) |
 
 未显式标注 variant 的现有固件和网表文档仍按 `tps-sw` 维护。`tps-fusb`
 网表是独立的设计基线，不代表其 PCB、BOM、生产贴装或固件支持已经完成。
+
+`tps-husb` 的每个外部 USB 接口规范基线（USB2/USB5 的 PD 3.1 V1.8、USB1/USB3 的 Type-C 2.2、USB4 与全接口数据 USB 2.0）由 [ADR 0006](adr/0006-usb-interface-spec-baseline.md) 与 [`tps-husb` 规格](specs/tps-husb-dual-pd-hardware/SPEC.md) 定义；`tps-fusb` 保持既有 PD 3.0 基线，`tps-sw` 保持既有 CH224Q/SW2303 规格。
 
 ## `tps-sw` 关键供电关系
 

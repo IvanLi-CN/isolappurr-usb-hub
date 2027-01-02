@@ -23,7 +23,8 @@ test -d desktop
 
 ## Source Commands
 
-- Build firmware: `just build`
+- Build firmware: `just build` (default `board_tps_sw`); select another profile with `FIRMWARE_PROFILE=board_tps_husb just build` or `just build-profile board_tps_husb`.
+- Test firmware core: `just firmware-core-test`; test vendored FUSB302 driver: `just fusb302-test`.
 - Build host tools from source: `just host-tools-build`
 - Test host tools from source: `just host-tools-test`
 - Run IPC devd from source: `just devd-serve`; use `just devd-serve --idle-timeout-secs 0` only for a deliberately persistent development session.
@@ -35,6 +36,7 @@ test -d desktop
 - Web checks: `cd web && bun run check && bun run build && bun run test:unit`
 - Storybook checks when UI changes: `cd web && bun run build-storybook && bun run test:storybook`
 - Desktop checks: `cd desktop/src-tauri && cargo test`
+- Flash/monitor with a selected profile: `FIRMWARE_PROFILE=board_tps_husb just flash-monitor` (owner-confirmed `.esp32-port` required).
 
 ## Hardware Safety
 

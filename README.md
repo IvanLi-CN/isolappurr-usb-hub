@@ -31,6 +31,8 @@ IsolaPurr USB Hub 是一个带 USB‑C 上行口、一个 USB‑C 下行口和�
   - ESP32‑S3 固件（Rust `no_std`），用于对电源/协议芯片进行动态控制与状态读取（后续会逐步补齐功能）。  
 - `crates/isolapurr-firmware-core/`
   - 固件共享 `no_std` core crate，承载可在 host 上测试的纯逻辑，例如电源配置、显示策略、idle-bias 计算、遥测推导与 EEPROM 记录编码。
+- `crates/fusb302/`
+  - 本地 vendored `fusb302` PHY 驱动，通过 `[patch.crates-io]` 覆盖上游 0.2.2，提供 Source 所需的 `HostCurrent`、`TOG_RD_ONLY` 等控制。
 - `web/`  
   - React SPA Web 界面（Vite + React + TypeScript），支持 GitHub Pages 部署。  
 - `tools/isolapurr-host/`
@@ -152,14 +154,14 @@ IsolaPurr USB Hub 是一个带 USB‑C 上行口、一个 USB‑C 下行口和�
 
 ### 固件（ESP32‑S3 / Rust no_std / defmt）
 
-- 构建：`just build`（默认 `board_tps_sw`；FUSB 版本使用
-  `FIRMWARE_PROFILE=board_tps_fusb just build`）。三个 profile
+- 构建：`just build`（默认 `board_tps_sw`；FUSB 版本使用 `FIRMWARE_PROFILE=board_tps_fusb just build`，`tps-husb` 使用 `FIRMWARE_PROFILE=board_tps_husb just build`）。三个 profile
   （`board_tps_sw`、`board_tps_fusb`、`board_tps_husb`）必须显式选择，
   不能使用不带 profile 的裸 `cargo build`。
 - 固件本地验证：`just firmware-check`
-  - 该命令会运行 ESP 固件 build、共享 firmware core host tests，以及 host tools tests。
+  - 该命令会运行 ESP 固件 build、共享 firmware core host tests、FUSB302 driver host tests（默认与 async），以及 host tools tests。
   - 根目录 `cargo test` 不是当前仓库的固件测试入口；默认目标是 `xtensa-esp32s3-none-elf`，该目标不提供 Rust 标准 test harness。
 - 只跑共享纯逻辑测试：`just firmware-core-test`
+- 只跑 FUSB302 驱动测试：`just fusb302-test`
 - Local USB 烧录 + 串口监视（推荐）：`just flash-monitor`
   - 由项目内 `isolapurr-desktop` CLI 执行；`.esp32-port` 是 owner-confirmed 端口与身份偏好缓存。
   - 常规烧录前会通过 JSONL `info` 校验 `device_id` / `mac`，只写 app `.bin` 到 `0x10000`；全新硬件或下载模式可先 `just select-port` 再 `just flash` 做一次未识别 bootstrap 烧录，用 ELF 写入 bootloader、partition table 和 app。

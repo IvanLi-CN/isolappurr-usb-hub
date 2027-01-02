@@ -1,15 +1,13 @@
 # `tps-husb` MCU 使用规范
 
-本文件仅约束 [tps-husb 网表](../hardware/tps-husb/netlist.enet) 的固件
-profile。`tps-fusb`、`tps-sw` 保持各自独立的资源合同；目前没有将此
-profile 视为已实现固件。
+本文件仅约束 [tps-husb 网表](../hardware/tps-husb/netlist.enet) 的固件 profile。`tps-fusb`、`tps-sw` 保持各自独立的资源合同；`tps-husb` 的 Fixed Source runtime 已实现并完成空载协议验证，PPS、5 A / 100 W 广告与带载验证仍待后续。
 
 | MCU GPIO | 网络 | 初始状态及所有者 |
 | --- | --- | --- |
 | 1 | `VIN_DC_SENSE` | ADC 高阻输入；R3=200 kΩ/R13=20 kΩ 分压 |
 | 7 | `INT` | 高阻共享告警；U11/U13/U14 来源 |
 | 8/9 | `SDA/SCL` | I2C1；U11 FUSB302B、U13 INA226 |
-| 34 | NC | 不分配 |
+| 34 | NC | 板级无连接；通用启动代码仍配置为 Low 输出 |
 | 35 | `DC_CE` | 先置 Low 锁存再启用输出；High 关闭 DC |
 | 36 | `TPS_USB_C_VBUS_EN` | 初始 Low；控制输出 VBUS gate |
 | 37 | `CE_TPS` | 初始 High；控制 TPS55288 使能下拉 |

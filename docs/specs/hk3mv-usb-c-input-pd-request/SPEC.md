@@ -26,7 +26,7 @@
 
 ### Non-goals
 
-- 不做超压保护；实际可达上限由源声明的 SPR PDO 决定，固件只把受理窗口限制在 PD 3.0 SPR（≤21000 mV），因为本版没有 EPR 路径。保留 5000 mV 的**下限**，因为低于它板子会掉电。不引入额外的确认参数。
+- 不做超压保护；实际可达上限由源声明的 SPR PDO 决定，固件只把受理窗口限制在 PD 3.1 SPR（≤21000 mV），因为本版没有 EPR 路径。保留 5000 mV 的**下限**，因为低于它板子会掉电。不引入额外的确认参数。
 - 不把手动档位写入 EEPROM U21。
 - 不在第一版提供 Web / Desktop 图形界面。
 - 不改变输出侧（TPS55288 / SW2303）的 `power.*` 控制语义。
@@ -47,7 +47,7 @@
 - `docs/specs/tps-husb-dual-pd-hardware/SPEC.md` 中已冻结的硬件侧事实。
 - `docs/specs/tps-fusb-firmware-hardware-discovery/SPEC.md` 中的 profile 匹配合同。
 - EEPROM U21 的任何读写路径。
-- EPR（>20V）支持。本次只覆盖 PD 3.0 fixed 与 SPR PPS；EPR 需要额外的 `Enter_EPR_Mode` 流程，属独立工作项。
+- EPR（>20V）支持。本次只覆盖 PD 3.1 SPR Fixed 与 PPS；EPR 需要额外的 `Enter_EPR_Mode` 流程，属独立工作项。
 
 ## 领域术语
 
@@ -139,7 +139,7 @@ isolapurr input pd-reset
 | 码 | 含义 |
 |---|---|
 | `pdo_unavailable` | 源不支持该档位 |
-| `out_of_range` | `voltage_mv` 低于 5000 mV 或高于 21000 mV（PD 3.0 SPR 上限，EPR 不在范围内）；`current_ma` 高于 5000 |
+| `out_of_range` | `voltage_mv` 低于 5000 mV 或高于 21000 mV（PD 3.1 SPR 上限，EPR 不在范围内）；`current_ma` 高于 5000 |
 | `protocol_mismatch` | 请求协议与源声明不符 |
 | `contract_failed` | 请求被拒且降级失败 |
 | `not_supported` | 当前 profile 不支持该能力 |

@@ -165,6 +165,22 @@ static HARDWARE_DISCOVERY: Mutex<RefCell<Option<HardwareDiscoveryV1>>> =
     Mutex::new(RefCell::new(None));
 #[cfg(feature = "net_http")]
 static PSRAM_SIZE_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "board_tps_husb")]
+static HUSB_I2C0_BUS: static_cell::StaticCell<
+    embassy_sync_08::mutex::Mutex<
+        embassy_sync_08::blocking_mutex::raw::NoopRawMutex,
+        isolapurr_usb_hub::pd_i2c::I2cAllowlist<esp_hal::i2c::master::I2c<'static, esp_hal::Async>>,
+    >,
+> = static_cell::StaticCell::new();
+#[cfg(feature = "board_tps_husb")]
+static HUSB_I2C1_BUS: static_cell::StaticCell<
+    embassy_sync_08::mutex::Mutex<
+        embassy_sync_08::blocking_mutex::raw::NoopRawMutex,
+        isolapurr_usb_hub::telemetry::TelemetryI2cAllowlist<
+            esp_hal::i2c::master::I2c<'static, esp_hal::Async>,
+        >,
+    >,
+> = static_cell::StaticCell::new();
 
 pub(crate) fn set_hardware_discovery(discovery: HardwareDiscoveryV1) {
     critical_section::with(|cs| {
@@ -177,6 +193,7 @@ pub(crate) fn set_hardware_discovery(discovery: HardwareDiscoveryV1) {
 pub(crate) fn hardware_discovery() -> HardwareDiscoveryV1 {
     critical_section::with(|cs| HARDWARE_DISCOVERY.borrow(cs).borrow().unwrap_or_default())
 }
+#[cfg(feature = "net_http")]
 #[derive(Clone, Copy)]
 enum WifiProvisioningCommand {
     Store(provisioning::WifiCredentials),
@@ -225,6 +242,9 @@ static REBOOT_PENDING: AtomicBool = AtomicBool::new(false);
 
 include!("firmware_main/usb_console.inc");
 include!("firmware_main/safe_mismatch_console.inc");
+include!("firmware_main/pd_source_status.inc");
+#[cfg(feature = "board_tps_husb")]
+include!("firmware_main/husb_source_runtime.inc");
 include!("firmware_main/usb_console_port_action.inc");
 
 include!("firmware_main/ui_runtime.inc");

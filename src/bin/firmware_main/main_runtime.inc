@@ -121,7 +121,8 @@
         )
         .expect("USB serial/JTAG init")
         .into_async();
-            safe_mismatch_console(usb_serial, observed, Some(device_names)).await;
+            safe_mismatch_console(usb_serial, observed, Some(device_names), false).await;
+
         }
         #[cfg(not(feature = "net_http"))]
         loop {
