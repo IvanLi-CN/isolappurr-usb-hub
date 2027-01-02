@@ -26,7 +26,7 @@
 ## 本仓库当前状态
 
 - `src/pd_i2c/fusb302.rs` 已有 `configure_source`，能够配置 Source/DFP 和 Source toggle；toggle 阶段使用默认 Rp 以避免 e-marker 线缆的 Ra 被误判为 Rd，附着确认 Rd 后再切到 3 A Rp。`tps-husb` 的 `husb_source_runtime.inc` 已接入该 PHY、Fixed Source policy、TPS55288 和 VBUS gate。
-- `crates/isolapurr-firmware-core/src/pd_source.rs` 提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；`tps-husb` 已通过 LoadLynx 完成 5/9/12/15/20 V Fixed PDO 识别、首阶段 3 A / 60 W 空载合同和 5 A 线缆发现验证，PPS 仍需后续 PR 实现。
+- `crates/isolapurr-firmware-core/src/pd_source.rs` 提供 Fixed PDO wire encoding、Request 校验和电源稳定后才发送 `PS_RDY` 的状态机；`tps-husb` 已通过 LoadLynx 完成 5/9/12/15/20 V Fixed PDO 识别、首阶段 3 A / 60 W profile 上限下的空载合同（受输入预算裁剪）和 5 A 线缆发现验证，PPS 仍需后续 PR 实现。
 - `tps-husb` 的近期交付范围已确定为 Fixed PDO 5 V、9 V、12 V、15 V、20 V；首阶段无论线缆是否 5 A，PDO 广告上限均为 3 A / 60 W，5 A 线缆身份仅记录，5 A 广告留给后续板级资格 profile。
 - 当前已实现只向 SOP' 发送 `Discover Identity`（SVID `0xFF00`）的 VCONN 线缆发现，按 PD2.0（Discover Identity ECN）与 PD3.x 的 5 对象（20 字节，索引 4）Cable VDO 布局解析，并依据 Cable VDO 的 5 A 位记录线缆能力；首阶段上限为 3 A / 60 W。已实现输入功率预算裁剪（输入合同 × 80% 效率 − 1 W 系统余量），板级热/电气资格门控尚未实现。
 - 产品最终目标是 Fixed + PPS Source：Fixed 保持上述五个主要档位；PPS 支持 3.3–21 V、20 mV 步进，电流以 50 mA 步进，单次请求不超过 5 A 和 100 W。超过首阶段 3 A / 60 W 的广告必须通过 5 A 线缆身份、可信输入功率预算、TPS55288 工作点、已资格验证的板级热/电气范围和无故障状态的正向检查；任一条件未知或不满足时限制为不超过 3 A / 60 W，且不广告超过该预算的 PPS APDO。PPS 仍是最终必须完成的能力，不因回退广告而免除实现和互操作验收。

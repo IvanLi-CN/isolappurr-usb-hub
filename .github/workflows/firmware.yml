@@ -125,10 +125,12 @@ jobs:
             --git-sha "$GITHUB_SHA" \
             --build-id "$GITHUB_RUN_ID"
 
-      - name: Build tps-husb firmware profile
+      - name: Compile-check tps-husb firmware profile (not packaged)
         if: steps.gate.outputs.run_build == 'true'
         run: |
           set -euo pipefail
+          # tps-husb is compile-checked only until the release catalog and
+          # host storage contracts include it.
           cargo build --release \
             --target-dir target/board_tps_husb \
             --no-default-features \

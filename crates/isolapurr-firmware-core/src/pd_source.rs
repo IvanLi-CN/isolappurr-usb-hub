@@ -218,7 +218,7 @@ pub const fn source_header(message_type: u8, message_id: u8, data_objects: u8) -
     (message_type as u16 & 0x1f)
         | (1 << 5)
         | (1 << 6)
-        | (1 << 7)
+        | (1 << 8)
         | ((message_id as u16 & 0x7) << 9)
         | ((data_objects as u16 & 0x7) << 12)
 }
@@ -425,7 +425,11 @@ mod tests {
     }
     #[test]
     fn source_capabilities_header_is_pd20_source_dfp_with_five_objects() {
-        assert_eq!(source_header(PD_DATA_SOURCE_CAPABILITIES, 0, 5), 0x50e1);
+        let header = source_header(PD_DATA_SOURCE_CAPABILITIES, 0, 5);
+        assert_eq!(header, 0x5161);
+        assert_eq!((header >> 6) & 0b11, 0b01);
+        assert_ne!(header & (1 << 8), 0);
+        assert_ne!(header & (1 << 5), 0);
     }
 
     #[test]

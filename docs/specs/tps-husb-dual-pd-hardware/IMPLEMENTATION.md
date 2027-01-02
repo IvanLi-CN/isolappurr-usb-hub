@@ -6,7 +6,7 @@
 
 - Implementation: 网表与 Gerber 制造文件已保存在本版目录；`tps-husb` Fixed Source runtime 已接入 I2C1 上的 U11 FUSB302、I2C0 上的 TPS55288/GPIO36/37，并完成 Source toggle、CC 方向识别、CC detach 检测、VBUS 安全检查、SOP' 线缆发现、Source_Capabilities 广播、Accept/PS_RDY、Soft Reset 与 Hard Reset 恢复路径和 TPS55288 电压转换。Fixed Source 转换已实现 `tSrcTransition` 等待、TPS55288 2.5 mV/µs 斜率、严格 VBUS 窗口与 `tSrcSettle`/`tSrcReady`/`tSrcTransReq` 截止时间检查，并使用 FPWM 保持空载静态电压在 `vSrcNew` 内。LoadLynx 可完成 5/9/12/15/20 V Fixed PDO 识别与空载合同建立；首阶段板级保守 profile 将 PDO 上限限制为 3 A，5 A 线缆身份只记录、不提高首阶段广告。当前阶段只做协议与空载 sink 电压验证，不做带载测试；PPS、5 A / 100 W 板级资格和 20 V / 5 A 满载 100 W 仍属于后续能力交付。
 - Lifecycle: active
-- Catalog note: 独立新增版本，不替代 `tps-fusb` 或 `tps-sw`。
+- Catalog note: 独立新增版本；当前仅做编译检查，尚未进入 release catalog，不替代 `tps-fusb` 或 `tps-sw`。
 
 ## Implementation Coverage
 
@@ -66,10 +66,11 @@
 
 - 尚未保存可编辑 PCB 源文件、BOM 或贴装文件；Gerber 是制造导出物。
 - 发布镜像与冷启动、双输入、10 A 热设计、30 V 极限及更高功率的 USB-PD 合同仍未由本次材料证明。
-- USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、3 A 空载合同建立、输入预算门控和 5 A 线缆发现；按当前阶段要求未做带载测试。尚未用协议分析仪核对全部 PD 时序，也未验证 20 V / 5 A 满载 100 W 与 5 A 板级热/电气资格。
+- USB-C 输出 Fixed Source 运行时已在真实 LoadLynx 上完成 5/9/12/15/20 V Fixed PDO 识别、3 A / 60 W profile 上限下的空载合同建立（默认 9 V / 1 A 输入预算下实际电流上限约 1240/680/510/410/310 mA）、输入预算门控和 5 A 线缆发现；按当前阶段要求未做带载测试。尚未用协议分析仪核对全部 PD 时序，也未验证 20 V / 5 A 满载 100 W 与 5 A 板级热/电气资格。
 - LoadLynx 的已发布 `loadlynx pd set` CLI 要求 USB/devd transport，而当前保存设备只有 LAN transport；本次通过 LoadLynx 的 HTTP/Web PD 设置接口切换 PDO，不将该方式视为已发布 CLI 能力。
 - PPS Source 与完整 5 A / 100 W 交付仍未实现或验证。
 - USB5 当前 Fixed Source 报文头仍为 PD 2.0（`SPECREV=01b`）；达到 [ADR 0006](../../adr/0006-usb-interface-spec-baseline.md) 与 `./SPEC.md` 的 USB PD R3.1 V1.8 基线需要 Revision 3.x（`SPECREV=10b`）报文、FUSB302B `Rev30` 验证与 PPS 实现。
+- 当前 CI 仅对 `board_tps_husb` 做编译检查；`scripts/build-firmware-profiles.sh`、`just firmware-artifacts` 和 release catalog 仍只打包 `tps-sw` / `tps-fusb`，`tps-husb` 可发布产物待后续接入。
 
 ## Related Changes
 
